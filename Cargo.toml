@@ -1,0 +1,18 @@
+[package]
+name = "one-click-24"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Runs Minecraft Bedrock servers that friends join from the Xbox friends list"
+
+[lib]
+name = "oc24"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
