@@ -62,14 +62,16 @@ impl Inner {
             return Ok(Reply::done("You have the newest version."));
         }
         let sum_url = release.sum.ok_or_else(|| Error::Protocol("the release has no checksum, so it is not installed".into()))?;
-        let mut request = crate::net::Request::new("GET", sum_url);
-        request.timeout_ms = 20_000;
-        let sum_text = String::from_utf8_lossy(&self.http.send(&request)?.ok()?.body).into_owned();
-        let want = sum_text.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
         let downloads = self.home.join("downloads");
         std::fs::create_dir_all(&downloads).map_err(|e| Error::io("creating the downloads folder", &e))?;
         let zip = downloads.join(ASSET);
         let http = crate::win::http::WinHttp::new()?;
+        // GitHub answers a release file with a redirect, so the checksum is downloaded like the zip.
+        let sum_file = downloads.join(format!("{ASSET}.sha256"));
+        http.download_file(&sum_url, &sum_file, 4096, &allowed, &|_, _| {})?;
+        let sum_text = std::fs::read_to_string(&sum_file).map_err(|e| Error::io("reading the checksum", &e))?;
+        let _ = std::fs::remove_file(&sum_file);
+        let want = sum_text.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
         http.download_file(&release.zip, &zip, 200 * 1024 * 1024, &allowed, &|_, _| {})?;
         let bytes = std::fs::read(&zip).map_err(|e| Error::io("reading the update", &e))?;
         let got: String = crate::win::crypto::sha256(&bytes)?.iter().map(|b| format!("{b:02x}")).collect();

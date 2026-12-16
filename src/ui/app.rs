@@ -404,6 +404,9 @@ impl App {
             return;
         }
         if asked == Some(Request::DownloadUpdate) {
+            if !reply.ok {
+                self.banner = Some(format!("The update was not downloaded: {}", reply.message));
+            }
             self.update = if reply.ok && reply.message.contains("Restart") { UpdateState::Ready(reply.message) } else { UpdateState::Said(reply.message) };
             return;
         }
