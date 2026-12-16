@@ -31,6 +31,12 @@ const CONNECT_LIMIT: Duration = secs(120);
 const FIRST_PING: Duration = secs(30);
 const PING_EVERY: Duration = secs(50);
 const PONG_LIMIT: Duration = secs(20);
+/// The friends list channel can die without closing, and Xbox then drops the world from the
+/// list while every update still succeeds. So it is asked something this often.
+const RTA_PROBE_EVERY: Duration = secs(90);
+const RTA_ANSWER_LIMIT: Duration = secs(30);
+/// Probe numbers start here, above the numbers the first subscriptions use.
+const FIRST_RTA_SEQ: i64 = 100;
 const FRIENDS_EVERY: Duration = secs(60);
 const RETRY_PRESENCE: Duration = secs(60);
 const MIN_UPDATE_SECONDS: u64 = 20;
@@ -77,6 +83,7 @@ pub enum Action {
     FetchMembers { session_id: String },
     Relay(Offer),
     SendSignalText(String),
+    SendRtaText(String),
     AcceptFriends,
     SetPresence,
     CloseSession { session_id: String, hide: bool },
@@ -195,6 +202,11 @@ pub struct Core {
 
     ping_at: Option<Instant>,
     pong_by: Option<Instant>,
+    rta_seq: i64,
+    /// The number of the probe that is not answered yet.
+    rta_probe: Option<i64>,
+    rta_probe_at: Option<Instant>,
+    rta_answer_by: Option<Instant>,
     friends_at: Option<Instant>,
     friends_not_before: Option<Instant>,
     friends_busy: bool,
@@ -240,6 +252,10 @@ impl Core {
             closing: Vec::new(),
             ping_at: None,
             pong_by: None,
+            rta_seq: FIRST_RTA_SEQ,
+            rta_probe: None,
+            rta_probe_at: None,
+            rta_answer_by: None,
             friends_at: None,
             friends_not_before: None,
             friends_busy: false,
@@ -326,7 +342,15 @@ impl Core {
                     match rta::parse(&text) {
                         RtaEvent::FriendRequest => self.friends_at = Some(now),
                         RtaEvent::SessionChanged => self.fetch_members(out),
-                        RtaEvent::ConnectionId(_) | RtaEvent::Other => {}
+                        RtaEvent::Answered { seq, sub } if Some(seq) == self.rta_probe => {
+                            (self.rta_probe, self.rta_answer_by) = (None, None);
+                            // The probe made a second friends subscription; it is not needed.
+                            if let Some(sub) = sub {
+                                self.rta_seq += 1;
+                                out.push(Action::SendRtaText(rta::unsubscribe(self.rta_seq, sub)));
+                            }
+                        }
+                        RtaEvent::ConnectionId(_) | RtaEvent::Answered { .. } | RtaEvent::Other => {}
                     }
                 }
             }
@@ -407,6 +431,16 @@ impl Core {
                     self.ping_at = Some(now + PING_EVERY);
                     self.pong_by = Some(now + PONG_LIMIT);
                 }
+                if due(self.rta_answer_by) {
+                    return self.lose_link(now, "Xbox stopped answering on the friends list channel", out);
+                }
+                if due(self.rta_probe_at) {
+                    self.rta_seq += 1;
+                    self.rta_probe = Some(self.rta_seq);
+                    out.push(Action::SendRtaText(rta::probe(self.rta_seq, &self.own_xuid)));
+                    self.rta_probe_at = Some(now + RTA_PROBE_EVERY);
+                    self.rta_answer_by = Some(now + RTA_ANSWER_LIMIT);
+                }
                 if due(self.friends_due()) {
                     self.friends_busy = true;
                     self.friends_at = None;
@@ -451,6 +485,8 @@ impl Core {
         self.publish_again = self.publishing.is_some();
         self.ping_at = Some(now + FIRST_PING);
         self.pong_by = None;
+        self.rta_probe_at = Some(now + RTA_PROBE_EVERY);
+        (self.rta_probe, self.rta_answer_by) = (None, None);
         self.friends_at = Some(now);
         self.presence_at = Some(now);
         out.push(Action::Log(format!("The world is now in the friends list of {}.", self.gamertag)));
@@ -483,6 +519,7 @@ impl Core {
     fn drop_link(&mut self, now: Instant) {
         self.distrust_login |= matches!(self.phase, Phase::Online { since } if now.duration_since(since) < YOUNG);
         (self.ping_at, self.pong_by) = (None, None);
+        (self.rta_probe, self.rta_probe_at, self.rta_answer_by) = (None, None, None);
         self.offers = Offers::default();
         self.queue.clear();
     }
@@ -777,6 +814,7 @@ mod tests {
             Action::FetchMembers { .. } => "members".into(),
             Action::Relay(offer) => format!("relay {}", offer.id),
             Action::SendSignalText(_) => "send".into(),
+            Action::SendRtaText(_) => "send rta".into(),
             Action::Relayed { .. } => "relayed".into(),
             Action::AcceptFriends => "friends".into(),
             Action::SetPresence => "presence".into(),

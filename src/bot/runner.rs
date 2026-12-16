@@ -244,6 +244,17 @@ impl Bot {
                     let _ = outgoing.send(text);
                 }
             }
+            Action::SendRtaText(text) => {
+                if let Some((link, _)) = &self.link {
+                    let (rta, number) = (link.rta.clone(), self.wanted.unwrap_or(0));
+                    thread::spawn(move || {
+                        // A send that fails means the channel is dead even if it never closed.
+                        if rta.send_text(&text).is_err() {
+                            tools.event(Event::LinkLost { link: number });
+                        }
+                    });
+                }
+            }
             Action::AskServer => {
                 thread::spawn(move || tools.event(Event::Status(Bds { addr: tools.server }.status())));
             }
