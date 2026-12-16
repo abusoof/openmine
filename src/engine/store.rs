@@ -37,14 +37,34 @@ fn encode(text: &str) -> String {
     out
 }
 
-/// Whether a CurseForge class (its top-level category) is the kind the page asks for.
-fn is_kind(kind: &str, class: &str) -> bool {
-    let class = class.to_ascii_lowercase().replace(['-', ' '], "");
-    match kind {
-        "maps" => class.contains("map") || class.contains("world"),
-        "addons" => class.contains("addon"),
-        "textures" => class.contains("texture") || class.contains("resource"),
-        _ => false,
+/// A server cannot use skins, so that section is not offered.
+fn usable_class(name: &str) -> bool {
+    !name.to_ascii_lowercase().contains("skin")
+}
+
+/// The order the page opens with: add-ons, then maps, then the rest as CurseForge lists them.
+fn class_rank(name: &str) -> u8 {
+    let name = name.to_ascii_lowercase().replace(['-', ' '], "");
+    if name.contains("addon") {
+        0
+    } else if name.contains("map") || name.contains("world") {
+        1
+    } else if name.contains("texture") || name.contains("resource") {
+        2
+    } else {
+        3
+    }
+}
+
+/// CurseForge's sort numbers for the page's sort names. Popular is the default.
+fn sort_field(sort: &str) -> u8 {
+    match sort {
+        "downloads" => 6,
+        "newest" => 11,
+        "updated" => 3,
+        "rating" => 12,
+        "name" => 4,
+        _ => 2,
     }
 }
 
@@ -123,14 +143,28 @@ impl Inner {
         Ok(Reply::done("The key works and is saved."))
     }
 
-    pub(super) fn store_search(&self, kind: &str, query: &str, page: u32) -> Result<Reply> {
+    pub(super) fn store_search(&self, kind: &str, query: &str, page: u32, sort: &str, category: &str) -> Result<Reply> {
         let Some(key) = self.store_key() else {
             return Ok(Reply::done("No key yet.").with(obj(vec![("configured", Json::Bool(false))])));
         };
         let classes = self.store_get(&key, &format!("/categories?gameId={GAME}&classesOnly=true"))?;
-        let class = items(&classes).iter().find(|c| is_kind(kind, &text(c, "name"))).map(|c| number(c, "id")).ok_or_else(|| Error::Protocol(format!("CurseForge has no section for {kind}")))?;
+        let mut classes: Vec<(u64, String)> = items(&classes).iter().map(|c| (number(c, "id"), text(c, "name"))).filter(|(id, name)| *id != 0 && usable_class(name)).collect();
+        classes.sort_by_key(|(_, name)| class_rank(name));
+        let class = classes.iter().find(|(id, _)| id.to_string() == kind).or(classes.first()).map(|(id, _)| *id).ok_or_else(|| Error::Protocol("CurseForge has no sections for Bedrock".into()))?;
+        let categories = self.store_get(&key, &format!("/categories?gameId={GAME}&classId={class}"))?;
+        let mut categories: Vec<(u64, String)> = items(&categories)
+            .iter()
+            .filter(|c| number(c, "parentCategoryId") == class && number(c, "id") != class)
+            .map(|c| (number(c, "id"), text(c, "name")))
+            .collect();
+        categories.sort_by_key(|c| c.1.to_ascii_lowercase());
+        let category = categories.iter().find(|(id, _)| id.to_string() == category).map(|(id, _)| *id);
         let index = page.min(400) * PAGE_SIZE;
-        let found = self.store_get(&key, &format!("/mods/search?gameId={GAME}&classId={class}&searchFilter={}&sortField=2&sortOrder=desc&pageSize={PAGE_SIZE}&index={index}", encode(query.trim())))?;
+        let mut path = format!("/mods/search?gameId={GAME}&classId={class}&searchFilter={}&sortField={}&sortOrder={}&pageSize={PAGE_SIZE}&index={index}", encode(query.trim()), sort_field(sort), if sort == "name" { "asc" } else { "desc" });
+        if let Some(category) = category {
+            path.push_str(&format!("&categoryId={category}"));
+        }
+        let found = self.store_get(&key, &path)?;
         let found = items(&found);
         let home = &self.home;
         let icons: Vec<Option<String>> = std::thread::scope(|scope| {
@@ -146,11 +180,22 @@ impl Inner {
                     ("name", s(text(item, "name"))),
                     ("summary", s(text(item, "summary"))),
                     ("downloads", s(number(item, "downloadCount").to_string())),
+                    ("likes", s(number(item, "thumbsUpCount").to_string())),
+                    ("author", s(item.get("authors").and_then(|a| a.at(0)).map(|a| text(a, "name")).unwrap_or_default())),
+                    ("updated", s(text(item, "dateModified").chars().take(10).collect::<String>())),
                     ("icon", icon.map_or(Json::Null, s)),
                 ])
             })
             .collect();
-        Ok(Reply::done("Results").with(obj(vec![("configured", Json::Bool(true)), ("items", Json::Arr(rows))])))
+        let pairs = |list: &[(u64, String)]| Json::Arr(list.iter().map(|(id, name)| obj(vec![("id", s(id.to_string())), ("name", s(name.clone()))])).collect());
+        Ok(Reply::done("Results").with(obj(vec![
+            ("configured", Json::Bool(true)),
+            ("items", Json::Arr(rows)),
+            ("classes", pairs(&classes)),
+            ("class", s(class.to_string())),
+            ("categories", pairs(&categories)),
+            ("category", category.map_or(Json::Null, |c| s(c.to_string()))),
+        ])))
     }
 
     pub(super) fn store_install(&self, kind: &str, id: &str) -> Result<Reply> {

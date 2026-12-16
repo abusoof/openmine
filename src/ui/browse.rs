@@ -1,4 +1,4 @@
-//! The Browse page: maps, add-ons and texture packs from CurseForge, installed with one button.
+//! The Browse page: every Bedrock section of CurseForge, best first, installed with one button.
 
 use crate::engine::api::{Reply, Request};
 use crate::json::Json;
@@ -9,7 +9,9 @@ use crate::ui::geom::Rect;
 use crate::ui::theme::{Color, GOLD, MUTED, PROBLEM, TEXT};
 use crate::ui::widgets::{ButtonKind, button, field, scroll};
 
-const KINDS: [(&str, &str); 3] = [("maps", "Maps"), ("addons", "Add-ons"), ("textures", "Texture Packs")];
+const SORTS: [(&str, &str); 6] = [("popular", "Popular"), ("downloads", "Most downloaded"), ("rating", "Most liked"), ("updated", "Updated"), ("newest", "Newest"), ("name", "A-Z")];
+const CHIP_H: f32 = 36.0;
+const CHIP_GAP: f32 = 8.0;
 const ROW: f32 = 84.0;
 const KEY_PAGE: &str = "https://console.curseforge.com/";
 
@@ -19,6 +21,9 @@ struct Item {
     name: String,
     summary: String,
     downloads: String,
+    likes: String,
+    author: String,
+    updated: String,
     icon: Option<String>,
 }
 
@@ -35,7 +40,14 @@ enum Shown {
 
 #[derive(Debug)]
 pub struct Browse {
-    kind: &'static str,
+    /// The CurseForge class id that is shown; empty until the first answer names one.
+    kind: String,
+    /// Every section CurseForge has for Bedrock: (id, name).
+    classes: Vec<(String, String)>,
+    /// The categories of the shown section; the chosen one is `category`, empty for all.
+    categories: Vec<(String, String)>,
+    category: String,
+    sort: &'static str,
     query: TextEdit,
     /// The words of the search that is shown.
     searched: String,
@@ -49,13 +61,59 @@ pub struct Browse {
 
 impl Default for Browse {
     fn default() -> Browse {
-        Browse { kind: "maps", query: TextEdit::default(), searched: String::new(), page: 0, key: TextEdit::default(), shown: Shown::Unasked, saving: false, installing: None, said: None }
+        Browse { kind: String::new(), classes: Vec::new(), categories: Vec::new(), category: String::new(), sort: "popular", query: TextEdit::default(), searched: String::new(), page: 0, key: TextEdit::default(), shown: Shown::Unasked, saving: false, installing: None, said: None }
     }
 }
 
 pub enum BrowseEffect {
     Send(Request),
     Open(String),
+}
+
+/// 1234567 as 1.2M, so big numbers read at a glance.
+fn short(number: &str) -> String {
+    let Ok(n) = number.parse::<f64>() else { return number.to_string() };
+    if n >= 1e6 {
+        format!("{:.1}M", n / 1e6)
+    } else if n >= 1e3 {
+        format!("{:.1}K", n / 1e3)
+    } else {
+        format!("{n}")
+    }
+}
+
+/// Lays buttons in rows that wrap at `width`; gives each one's rect, and the height used.
+fn chips(ui: &Ui, x: f32, y: f32, width: f32, labels: &[&str]) -> (Vec<Rect>, f32) {
+    let (mut cx, mut cy, mut rects) = (x, y, Vec::new());
+    for label in labels {
+        let w = ui.measure.text(label, &ButtonKind::Stone.label()).w + 32.0;
+        if cx > x && cx + w > x + width {
+            cx = x;
+            cy += CHIP_H + CHIP_GAP;
+        }
+        rects.push(Rect::new(cx, cy, w, CHIP_H));
+        cx += w + CHIP_GAP;
+    }
+    let used = if labels.is_empty() { 0.0 } else { cy - y + CHIP_H + CHIP_GAP };
+    (rects, used)
+}
+
+/// CurseForge's section names, said the way a player knows them.
+fn friendly(name: &str) -> String {
+    let plain = name.to_ascii_lowercase().replace(['-', ' '], "");
+    if plain.contains("addon") {
+        "Mods".into()
+    } else if plain.contains("map") || plain.contains("world") {
+        "Maps".into()
+    } else if plain.contains("texture") || plain.contains("resource") {
+        "Texture Packs".into()
+    } else if plain.contains("script") {
+        "Script Mods".into()
+    } else if plain.contains("shader") {
+        "Shaders".into()
+    } else {
+        name.to_string()
+    }
 }
 
 fn words(ui: &mut Ui, rect: Rect, text: &str, size: f32, color: Color) {
@@ -65,16 +123,33 @@ fn words(ui: &mut Ui, rect: Rect, text: &str, size: f32, color: Color) {
 impl Browse {
     fn search(&mut self) -> Request {
         self.shown = Shown::Searching;
-        Request::StoreSearch { kind: self.kind.to_string(), query: self.searched.clone(), page: self.page }
+        Request::StoreSearch { kind: self.kind.clone(), query: self.searched.clone(), page: self.page, sort: self.sort.to_string(), category: self.category.clone() }
+    }
+
+    /// Maps become worlds; everything else goes to the library as packs.
+    fn install_kind(&self) -> &'static str {
+        let name = self.classes.iter().find(|(id, _)| *id == self.kind).map(|(_, name)| name.to_ascii_lowercase()).unwrap_or_default();
+        if name.contains("map") || name.contains("world") { "maps" } else { "packs" }
     }
 
     /// Takes the answers to this page's requests. A link to open comes back.
     pub fn reply(&mut self, asked: &Request, reply: &Reply) -> Option<String> {
         match asked {
-            Request::StoreSearch { kind, query, page } => {
+            Request::StoreSearch { kind, query, page, sort, category } => {
                 // An answer to a search the person has already left is dropped.
-                if *kind != self.kind || *query != self.searched || *page != self.page {
+                if *kind != self.kind || *query != self.searched || *page != self.page || sort != self.sort || *category != self.category {
                     return None;
+                }
+                let pairs = |key: &str| match reply.data.get(key) {
+                    Some(Json::Arr(list)) => list.iter().map(|p| (p.get("id").and_then(Json::str).unwrap_or_default().to_string(), p.get("name").and_then(Json::str).unwrap_or_default().to_string())).collect(),
+                    _ => Vec::new(),
+                };
+                if reply.ok && reply.data.get("configured").and_then(Json::bool) == Some(true) {
+                    self.classes = pairs("classes");
+                    self.categories = pairs("categories");
+                    if let Some(class) = reply.data.get("class").and_then(Json::str) {
+                        self.kind = class.to_string();
+                    }
                 }
                 self.shown = if !reply.ok {
                     Shown::Failed(reply.message.clone())
@@ -83,7 +158,19 @@ impl Browse {
                 } else {
                     let text = |item: &Json, key: &str| item.get(key).and_then(Json::str).unwrap_or_default().to_string();
                     let items = match reply.data.get("items") {
-                        Some(Json::Arr(items)) => items.iter().map(|i| Item { id: text(i, "id"), name: text(i, "name"), summary: text(i, "summary"), downloads: text(i, "downloads"), icon: i.get("icon").and_then(Json::str).map(String::from) }).collect(),
+                        Some(Json::Arr(items)) => items
+                            .iter()
+                            .map(|i| Item {
+                                id: text(i, "id"),
+                                name: text(i, "name"),
+                                summary: text(i, "summary"),
+                                downloads: text(i, "downloads"),
+                                likes: text(i, "likes"),
+                                author: text(i, "author"),
+                                updated: text(i, "updated"),
+                                icon: i.get("icon").and_then(Json::str).map(String::from),
+                            })
+                            .collect(),
                         _ => Vec::new(),
                     };
                     Shown::Items(items)
@@ -118,7 +205,14 @@ impl Browse {
             Shown::Items(items) => items.clone(),
             _ => Vec::new(),
         };
-        let content_h = 44.0 + 56.0 + 56.0 + 40.0 + 320.0_f32.max(rows.len() as f32 * (ROW + 8.0) + 80.0);
+        let wide = area.w - 24.0;
+        let class_names: Vec<String> = self.classes.iter().map(|(_, name)| friendly(name)).collect();
+        let class_labels: Vec<&str> = class_names.iter().map(String::as_str).collect();
+        let sort_labels: Vec<&str> = SORTS.iter().map(|(_, label)| *label).collect();
+        let category_names: Vec<String> = std::iter::once("All".to_string()).chain(self.categories.iter().map(|(_, name)| name.clone())).collect();
+        let category_labels: Vec<&str> = category_names.iter().map(String::as_str).collect();
+        let filters_h = chips(ui, 0.0, 0.0, wide, &class_labels).1 + 12.0 + chips(ui, 0.0, 0.0, wide, &sort_labels).1 + chips(ui, 0.0, 0.0, wide, &category_labels).1;
+        let content_h = 44.0 + 40.0 + filters_h + 56.0 + 40.0 + 320.0_f32.max(rows.len() as f32 * (ROW + 8.0) + 80.0);
         scroll(ui, "page:browse", area, content_h, |ui, mut area| {
             ui.shape(Shape::Text { rect: area.take_top(44.0), text: "Browse".into(), style: TextStyle::new(32.0, TEXT).bold().shadowed() });
             if let Some((message, ok)) = &self.said {
@@ -145,29 +239,54 @@ impl Browse {
                 }
                 return;
             }
-            let tabs = area.take_top(56.0);
-            let mut x = tabs.x;
-            for (kind, label) in KINDS {
-                let w = ui.measure.text(label, &ButtonKind::Stone.label()).w + 40.0;
-                let look = if kind == self.kind { ButtonKind::Gold } else { ButtonKind::Stone };
-                if button(ui, &format!("browse:kind:{kind}"), Rect::new(x, tabs.y + 6.0, w, 40.0), label, look, true) && kind != self.kind {
-                    self.kind = kind;
+            // Sections, then the order, then the categories of the section: like a launcher's filters.
+            let (rects, used) = chips(ui, area.x, area.y, wide, &class_labels);
+            area.take_top(used + 12.0);
+            let classes: Vec<(String, String)> = self.classes.iter().map(|(id, _)| id.clone()).zip(class_names.iter().cloned()).collect();
+            for ((id, name), rect) in classes.iter().zip(rects) {
+                let look = if *id == self.kind { ButtonKind::Gold } else { ButtonKind::Stone };
+                if button(ui, &format!("browse:kind:{id}"), rect, name, look, true) && *id != self.kind {
+                    self.kind = id.clone();
+                    self.category.clear();
                     self.page = 0;
                     out.push(BrowseEffect::Send(self.search()));
                 }
-                x += w + 8.0;
             }
+            // The search looks inside the section that is open.
+            let section = classes.iter().find(|(id, _)| *id == self.kind).map_or("this section", |(_, name)| name.as_str());
             let bar = area.take_top(56.0);
-            let wide = (bar.w - 290.0).clamp(160.0, 460.0);
-            field(ui, "browse:query", Rect::new(bar.x, bar.y + 6.0, wide, 40.0), &mut self.query, "Search, for example: oneblock");
-            if button(ui, "browse:search", Rect::new(bar.x + wide + 12.0, bar.y + 6.0, 120.0, 40.0), "Search", ButtonKind::Gold, true) {
+            let box_w = (bar.w - 290.0).clamp(160.0, 460.0);
+            field(ui, "browse:query", Rect::new(bar.x, bar.y + 6.0, box_w, 40.0), &mut self.query, &format!("Search in {section}"));
+            if button(ui, "browse:search", Rect::new(bar.x + box_w + 12.0, bar.y + 6.0, 120.0, 40.0), "Search", ButtonKind::Gold, true) {
                 self.searched = self.query.text.trim().to_string();
                 self.page = 0;
                 self.said = None;
                 out.push(BrowseEffect::Send(self.search()));
             }
-            if button(ui, "browse:forget-key", Rect::new(bar.x + wide + 144.0, bar.y + 6.0, 140.0, 40.0), "Remove key", ButtonKind::Stone, true) {
+            if button(ui, "browse:forget-key", Rect::new(bar.x + box_w + 144.0, bar.y + 6.0, 140.0, 40.0), "Remove key", ButtonKind::Stone, true) {
                 out.push(BrowseEffect::Send(Request::StoreKey(None)));
+            }
+            let (rects, used) = chips(ui, area.x, area.y, wide, &sort_labels);
+            area.take_top(used);
+            for ((sort, label), rect) in SORTS.iter().zip(rects) {
+                let look = if *sort == self.sort { ButtonKind::Gold } else { ButtonKind::Stone };
+                if button(ui, &format!("browse:sort:{sort}"), rect, label, look, true) && *sort != self.sort {
+                    self.sort = sort;
+                    self.page = 0;
+                    out.push(BrowseEffect::Send(self.search()));
+                }
+            }
+            let (rects, used) = chips(ui, area.x, area.y, wide, &category_labels);
+            area.take_top(used);
+            let mut choices = vec![(String::new(), "All".to_string())];
+            choices.extend(self.categories.iter().cloned());
+            for ((id, name), rect) in choices.iter().zip(rects) {
+                let look = if *id == self.category { ButtonKind::Gold } else { ButtonKind::Stone };
+                if button(ui, &format!("browse:cat:{id}"), rect, name, look, true) && *id != self.category {
+                    self.category = id.clone();
+                    self.page = 0;
+                    out.push(BrowseEffect::Send(self.search()));
+                }
             }
             area.take_top(8.0);
             match &self.shown {
@@ -187,13 +306,20 @@ impl Browse {
                 let w = (panel.w - 88.0 - 142.0).max(60.0);
                 ui.shape(Shape::Text { rect: Rect::new(left, panel.y + 6.0, w, 26.0), text: item.name.clone(), style: TextStyle::new(17.0, TEXT).bold() });
                 words(ui, Rect::new(left, panel.y + 32.0, w, 22.0), &item.summary, 13.0, MUTED);
-                words(ui, Rect::new(left, panel.y + 55.0, w, 22.0), &format!("{} downloads", item.downloads), 12.0, MUTED);
+                let mut facts = format!("{} downloads  ·  {} likes", short(&item.downloads), short(&item.likes));
+                if !item.author.is_empty() {
+                    facts.push_str(&format!("  ·  by {}", item.author));
+                }
+                if !item.updated.is_empty() {
+                    facts.push_str(&format!("  ·  updated {}", item.updated));
+                }
+                words(ui, Rect::new(left, panel.y + 55.0, w, 22.0), &facts, 12.0, MUTED);
                 let busy = self.installing.as_deref();
                 let label = if busy == Some(item.id.as_str()) { "Installing…" } else { "Install" };
                 if button(ui, &format!("browse:install:{}", item.id), Rect::new(panel.x + panel.w - 132.0, panel.y + 22.0, 120.0, 40.0), label, ButtonKind::Gold, busy.is_none()) {
                     self.installing = Some(item.id.clone());
                     self.said = None;
-                    out.push(BrowseEffect::Send(Request::StoreInstall { kind: self.kind.to_string(), id: item.id.clone() }));
+                    out.push(BrowseEffect::Send(Request::StoreInstall { kind: self.install_kind().to_string(), id: item.id.clone() }));
                 }
             }
             let pager = area.take_top(56.0);

@@ -606,7 +606,7 @@ impl Inner {
             Request::OnlineVersions => me.online_versions(),
             Request::Library => me.library(),
             Request::StoreKey(key) => me.store_set_key(key.as_deref()),
-            Request::StoreSearch { kind, query, page } => me.store_search(&kind, &query, page),
+            Request::StoreSearch { kind, query, page, sort, category } => me.store_search(&kind, &query, page, &sort, &category),
             Request::StoreInstall { kind, id } => me.store_install(&kind, &id),
             Request::WorldSetup => me.world_setup(),
             Request::NetworkCheck => me.network_check(),

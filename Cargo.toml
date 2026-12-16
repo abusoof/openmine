@@ -1,6 +1,6 @@
 [package]
 name = "one-click-24"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Runs Minecraft Bedrock servers that friends join from the Xbox friends list"

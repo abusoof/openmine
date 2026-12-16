@@ -135,7 +135,8 @@ pub enum Request {
     /// Saves the person's CurseForge API key (checked first), or removes it.
     StoreKey(Option<String>),
     /// One page of CurseForge results; `kind` is maps, addons or textures.
-    StoreSearch { kind: String, query: String, page: u32 },
+    /// `kind` is a CurseForge class id, or empty for the default; `sort` and `category` may be empty.
+    StoreSearch { kind: String, query: String, page: u32, sort: String, category: String },
     /// Downloads a CurseForge project: a map becomes a world, packs go into the library.
     StoreInstall { kind: String, id: String },
     Shutdown,
@@ -309,7 +310,7 @@ impl Request {
             Request::InstallVersion { version } => named("install_version", vec![("version", s(version))]),
             Request::FindPlayer { gamertag, account } => named("find_player", vec![("gamertag", s(gamertag)), ("account", opt(account))]),
             Request::StoreKey(key) => named("store_key", vec![("key", opt(key))]),
-            Request::StoreSearch { kind, query, page } => named("store_search", vec![("kind", s(kind)), ("query", s(query)), ("page", n(page))]),
+            Request::StoreSearch { kind, query, page, sort, category } => named("store_search", vec![("kind", s(kind)), ("query", s(query)), ("page", n(page)), ("sort", s(sort)), ("category", s(category))]),
             Request::StoreInstall { kind, id } => named("store_install", vec![("kind", s(kind)), ("id", s(id))]),
             Request::Shutdown => named("shutdown", vec![]),
         };
@@ -423,7 +424,7 @@ impl Request {
             "online_versions" => Request::OnlineVersions,
             "library" => Request::Library,
             "store_key" => Request::StoreKey(text("key")),
-            "store_search" => Request::StoreSearch { kind: need("kind")?, query: text("query").unwrap_or_default(), page: json.get("page").map(|p| p.to_string()).and_then(|p| p.parse().ok()).unwrap_or(0) },
+            "store_search" => Request::StoreSearch { kind: text("kind").unwrap_or_default(), query: text("query").unwrap_or_default(), page: json.get("page").map(|p| p.to_string()).and_then(|p| p.parse().ok()).unwrap_or(0), sort: text("sort").unwrap_or_default(), category: text("category").unwrap_or_default() },
             "store_install" => Request::StoreInstall { kind: need("kind")?, id: need("id")? },
             "world_setup" => Request::WorldSetup,
             "network_check" => Request::NetworkCheck,
