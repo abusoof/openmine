@@ -198,6 +198,47 @@ pub fn library_dir(home: &Path, kind: Kind) -> PathBuf {
     home.join("library").join(kind.word())
 }
 
+fn groups_path(home: &Path) -> PathBuf {
+    home.join("library").join("groups.json")
+}
+
+/// Packs that came in one file, as lists of their keys.
+fn read_groups(home: &Path) -> Vec<Vec<String>> {
+    match std::fs::read_to_string(groups_path(home)).ok().and_then(|t| Json::parse(&t).ok()) {
+        Some(Json::Arr(groups)) => groups
+            .iter()
+            .filter_map(|g| match g {
+                Json::Arr(keys) => Some(keys.iter().filter_map(Json::str).map(String::from).collect()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A pack's name without the words that only say which half of a mod it is.
+fn base_name(name: &str) -> String {
+    const HALF: [&str; 12] = ["bp", "rp", "behavior", "behaviour", "resource", "resources", "pack", "packs", "addon", "texture", "textures", "data"];
+    let lower = name.to_lowercase();
+    lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !HALF.contains(w)).collect::<Vec<_>>().join(" ")
+}
+
+/// The other parts of the same mod: packs that came in the same file, and the pack of the other
+/// kind with the same name and version. Many mods do not declare these in their manifest.
+pub fn companions(home: &Path, all: &[Pack], pack: &Pack) -> Vec<Pack> {
+    let groups = read_groups(home);
+    let base = base_name(&pack.name);
+    all.iter()
+        .filter(|p| p.uuid != pack.uuid)
+        .filter(|p| {
+            let same_file = groups.iter().any(|g| g.contains(&p.key()) && g.contains(&pack.key()));
+            let same_name = p.kind != pack.kind && p.version == pack.version && !base.is_empty() && base_name(&p.name) == base;
+            same_file || same_name
+        })
+        .cloned()
+        .collect()
+}
+
 /// Every pack in the library.
 pub fn library(home: &Path) -> Vec<Pack> {
     let mut packs = Vec::new();
@@ -287,6 +328,15 @@ pub fn add(home: &Path, source: &Path) -> Result<Vec<Pack>> {
         }
         if added.is_empty() {
             return Err(Error::Invalid("No behavior or resource pack found in that file.".into()));
+        }
+        if added.len() > 1 {
+            let mut groups = read_groups(home);
+            let keys: Vec<String> = added.iter().map(Pack::key).collect();
+            if !groups.contains(&keys) {
+                groups.push(keys);
+                let json = Json::Arr(groups.iter().map(|g| Json::Arr(g.iter().map(s).collect())).collect());
+                crate::app::config::write_atomic(&groups_path(home), json.to_string().as_bytes())?;
+            }
         }
         Ok(added)
     })();

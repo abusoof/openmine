@@ -132,18 +132,25 @@ impl Inner {
         std::fs::create_dir_all(&level).map_err(|e| Error::io("creating the world folder", &e))?;
         // A mod brings the packs it needs that the library has (an .mcaddon's resource pack).
         let mut todo = vec![pack.clone()];
+        todo.extend(packs_fs::companions(&self.home, &all, &pack));
         let mut done: Vec<String> = Vec::new();
+        let mut textures = false;
         while let Some(next) = todo.pop() {
             if done.contains(&next.uuid) {
                 continue;
             }
             put_in_world(&level, &next)?;
+            textures |= next.kind == Kind::Resource;
             done.push(next.uuid.clone());
             for (need, v) in &next.needs {
                 if let Some(dep) = find(&all, need, Some(*v)).or_else(|| find(&all, need, None)) {
                     todo.push(dep);
                 }
             }
+        }
+        if textures {
+            // Consoles skip optional resource packs too easily: the player must download them.
+            self.set_settings(id, runner, &[("texturepack-required".to_string(), "true".to_string())])?;
         }
         crate::log::line(LOG, &format!("Added {} {} to world {id}.", pack.name, pack.version_text()));
         self.pack_saved(id, runner, &format!("Added {}.", pack.name))
@@ -154,6 +161,12 @@ impl Inner {
         let level = self.level_dir(id)?;
         let pack = world_packs(&level).into_iter().map(|p| p.pack).find(|p| p.kind == kind && p.uuid == uuid).ok_or_else(|| Error::Invalid("The world has no such pack.".into()))?;
         change(&level, &pack)?;
+        let now = match world_packs(&level).into_iter().find(|p| p.pack.kind == kind && p.pack.uuid == uuid) {
+            Some(p) if p.on => "on",
+            Some(_) => "off",
+            None => "removed",
+        };
+        crate::log::line(LOG, &format!("Pack {} in world {id}: now {now}.", pack.name));
         self.pack_saved(id, runner, "Saved.")
     }
 
