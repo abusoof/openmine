@@ -52,6 +52,8 @@ pub enum Page {
     /// What new worlds start with.
     Setup,
     Modpacks,
+    /// Maps and packs to download from CurseForge.
+    Browse,
     /// Comes in the next update (Stage 3b or 3c).
     Soon(&'static str),
     /// Comes in a later version (Stage 4 and after).
@@ -190,6 +192,7 @@ pub struct App {
     /// Download the newest server once the online list arrives.
     install_newest: bool,
     update: UpdateState,
+    browse: crate::ui::browse::Browse,
 }
 
 #[derive(Clone, Debug)]
@@ -263,7 +266,7 @@ impl Default for App {
     }
 }
 
-const SIDE_PAGES: [(&str, &crate::ui::draw::Art); 5] = [("World Setup", &WORLD_SETUP), ("Mods", &MODS), ("Resource Packs", &RESOURCE_PACKS), ("Shaders", &SHADERS), ("Modpacks", &MODPACKS)];
+const SIDE_PAGES: [(&str, &crate::ui::draw::Art); 6] = [("Browse", &MODPACKS), ("World Setup", &WORLD_SETUP), ("Mods", &MODS), ("Resource Packs", &RESOURCE_PACKS), ("Shaders", &SHADERS), ("Modpacks", &MODPACKS)];
 
 impl App {
     pub fn new() -> App {
@@ -326,6 +329,7 @@ impl App {
             join_report: None,
             welcomed: false,
             install_newest: false,
+            browse: Default::default(),
             update: UpdateState::NotAsked,
         }
     }
@@ -437,6 +441,20 @@ impl App {
         if matches!(asked, Some(Request::ModpackExport { .. } | Request::ModpackApply { .. } | Request::BackupFolder(_))) && reply.ok {
             self.packs_asked = None;
             self.banner = Some(reply.message);
+            return;
+        }
+        if let Some(request @ (Request::StoreKey(_) | Request::StoreSearch { .. } | Request::StoreInstall { .. })) = &asked {
+            if let Some(url) = self.browse.reply(request, &reply) {
+                self.later.push(Effect::OpenUrl(url));
+            }
+            if matches!(request, Request::StoreInstall { .. }) && reply.ok {
+                self.library_asked = false;
+                if let Some(id) = reply.data.get("id").and_then(Json::str)
+                    && matches!(reply.data.get("admin"), Some(Json::Arr(admin)) if !admin.is_empty())
+                {
+                    self.firewall_ask = Some(id.to_string());
+                }
+            }
             return;
         }
         if asked == Some(Request::Library) {
@@ -984,6 +1002,7 @@ impl App {
         for (label, art) in SIDE_PAGES {
             y += 48.0;
             let target = match label {
+                "Browse" => Page::Browse,
                 "World Setup" => Page::Setup,
                 "Modpacks" => Page::Modpacks,
                 _ => Shelf::of_label(label).map_or(Page::Later(label), Page::Library),
@@ -1325,6 +1344,14 @@ impl App {
                             });
                         }
                     }
+                }
+            }
+            Page::Browse => {
+                for effect in self.browse.page(ui, main) {
+                    effects.push(match effect {
+                        crate::ui::browse::BrowseEffect::Send(request) => Effect::Send(request),
+                        crate::ui::browse::BrowseEffect::Open(url) => Effect::OpenUrl(url),
+                    });
                 }
             }
             Page::Soon(title) => self.later_page(ui, main, title, "Coming in the next update."),

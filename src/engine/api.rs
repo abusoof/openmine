@@ -132,6 +132,12 @@ pub enum Request {
     OnlineVersions,
     /// Downloads a server version from minecraft.net into `versions/`.
     InstallVersion { version: String },
+    /// Saves the person's CurseForge API key (checked first), or removes it.
+    StoreKey(Option<String>),
+    /// One page of CurseForge results; `kind` is maps, addons or textures.
+    StoreSearch { kind: String, query: String, page: u32 },
+    /// Downloads a CurseForge project: a map becomes a world, packs go into the library.
+    StoreInstall { kind: String, id: String },
     Shutdown,
 }
 
@@ -302,6 +308,9 @@ impl Request {
             Request::LibraryDefault { kind, uuid, version, on } => named("library_default", vec![("kind", s(kind)), ("uuid", s(uuid)), ("version", s(version)), ("on", Json::Bool(*on))]),
             Request::InstallVersion { version } => named("install_version", vec![("version", s(version))]),
             Request::FindPlayer { gamertag, account } => named("find_player", vec![("gamertag", s(gamertag)), ("account", opt(account))]),
+            Request::StoreKey(key) => named("store_key", vec![("key", opt(key))]),
+            Request::StoreSearch { kind, query, page } => named("store_search", vec![("kind", s(kind)), ("query", s(query)), ("page", n(page))]),
+            Request::StoreInstall { kind, id } => named("store_install", vec![("kind", s(kind)), ("id", s(id))]),
             Request::Shutdown => named("shutdown", vec![]),
         };
         json.to_string()
@@ -413,6 +422,9 @@ impl Request {
             "versions" => Request::Versions,
             "online_versions" => Request::OnlineVersions,
             "library" => Request::Library,
+            "store_key" => Request::StoreKey(text("key")),
+            "store_search" => Request::StoreSearch { kind: need("kind")?, query: text("query").unwrap_or_default(), page: json.get("page").map(|p| p.to_string()).and_then(|p| p.parse().ok()).unwrap_or(0) },
+            "store_install" => Request::StoreInstall { kind: need("kind")?, id: need("id")? },
             "world_setup" => Request::WorldSetup,
             "network_check" => Request::NetworkCheck,
             "check_update" => Request::CheckUpdate,

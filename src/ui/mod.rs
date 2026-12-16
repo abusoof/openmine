@@ -20,6 +20,7 @@ pub mod packs;
 pub mod setup;
 pub mod welcome;
 pub mod chart;
+pub mod browse;
 
 use crate::error::Result;
 use crate::ui::app::{AdminTask, App, Effect, Purpose};

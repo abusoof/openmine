@@ -48,6 +48,9 @@ pub fn is_long(request: &Request) -> bool {
             | Request::LibraryAdd { .. }
             | Request::ModpackFromWorld { .. }
             | Request::NetworkCheck
+            | Request::StoreKey(_)
+            | Request::StoreSearch { .. }
+            | Request::StoreInstall { .. }
             | Request::CheckUpdate
             | Request::DownloadUpdate
             | Request::OpenPorts { .. }

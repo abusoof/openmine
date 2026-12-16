@@ -7,6 +7,7 @@ mod settings;
 mod players;
 mod versions;
 mod packs;
+mod store;
 mod setup;
 mod network;
 mod update;
@@ -604,6 +605,9 @@ impl Inner {
             Request::Versions => Ok(me.versions()),
             Request::OnlineVersions => me.online_versions(),
             Request::Library => me.library(),
+            Request::StoreKey(key) => me.store_set_key(key.as_deref()),
+            Request::StoreSearch { kind, query, page } => me.store_search(&kind, &query, page),
+            Request::StoreInstall { kind, id } => me.store_install(&kind, &id),
             Request::WorldSetup => me.world_setup(),
             Request::NetworkCheck => me.network_check(),
             Request::CheckUpdate => me.check_update(),
