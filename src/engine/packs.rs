@@ -29,7 +29,7 @@ fn default_key(pack: &Pack) -> String {
 }
 
 impl Inner {
-    fn level_dir(&self, id: &str) -> Result<PathBuf> {
+    pub(super) fn level_dir(&self, id: &str) -> Result<PathBuf> {
         self.world_config(id)?;
         let wdir = world_dir(&self.home, id);
         let (_, level) = worlds::level(&wdir)?;

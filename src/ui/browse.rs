@@ -57,11 +57,13 @@ pub struct Browse {
     saving: bool,
     installing: Option<String>,
     said: Option<(String, bool)>,
+    /// The world that gets what is installed; maps become worlds of their own.
+    target: String,
 }
 
 impl Default for Browse {
     fn default() -> Browse {
-        Browse { kind: String::new(), classes: Vec::new(), categories: Vec::new(), category: String::new(), sort: "popular", query: TextEdit::default(), searched: String::new(), page: 0, key: TextEdit::default(), shown: Shown::Unasked, saving: false, installing: None, said: None }
+        Browse { kind: String::new(), classes: Vec::new(), categories: Vec::new(), category: String::new(), sort: "popular", query: TextEdit::default(), searched: String::new(), page: 0, key: TextEdit::default(), shown: Shown::Unasked, saving: false, installing: None, said: None, target: String::new() }
     }
 }
 
@@ -98,6 +100,12 @@ fn chips(ui: &Ui, x: f32, y: f32, width: f32, labels: &[&str]) -> (Vec<Rect>, f3
     (rects, used)
 }
 
+/// The sections shown: what a server can use. Script mods are mods, so they are found in Mods;
+/// shaders and skins only work on a player's own game.
+fn shown_section(friendly: &str) -> bool {
+    matches!(friendly, "Mods" | "Maps" | "Texture Packs")
+}
+
 /// CurseForge's section names, said the way a player knows them.
 fn friendly(name: &str) -> String {
     let plain = name.to_ascii_lowercase().replace(['-', ' '], "");
@@ -121,6 +129,12 @@ fn words(ui: &mut Ui, rect: Rect, text: &str, size: f32, color: Color) {
 }
 
 impl Browse {
+    /// Opens Browse to add things to world `id`.
+    pub fn set_world(&mut self, id: &str) {
+        self.target = id.to_string();
+        self.said = None;
+    }
+
     fn search(&mut self) -> Request {
         self.shown = Shown::Searching;
         Request::StoreSearch { kind: self.kind.clone(), query: self.searched.clone(), page: self.page, sort: self.sort.to_string(), category: self.category.clone() }
@@ -146,6 +160,7 @@ impl Browse {
                 };
                 if reply.ok && reply.data.get("configured").and_then(Json::bool) == Some(true) {
                     self.classes = pairs("classes");
+                    self.classes.retain(|(_, name)| shown_section(&friendly(name)));
                     self.categories = pairs("categories");
                     if let Some(class) = reply.data.get("class").and_then(Json::str) {
                         self.kind = class.to_string();
@@ -196,8 +211,14 @@ impl Browse {
         None
     }
 
-    pub fn page(&mut self, ui: &mut Ui, area: Rect) -> Vec<BrowseEffect> {
+    /// `worlds` are (id, name) of every world, for the "Add to" choice.
+    pub fn page(&mut self, ui: &mut Ui, area: Rect, worlds: &[(String, String)]) -> Vec<BrowseEffect> {
         let mut out = Vec::new();
+        if !worlds.iter().any(|(id, _)| *id == self.target) {
+            self.target = worlds.first().map(|(id, _)| id.clone()).unwrap_or_default();
+        }
+        let maps = self.install_kind() == "maps";
+        let world_names: Vec<&str> = worlds.iter().map(|(_, name)| name.as_str()).collect();
         if matches!(self.shown, Shown::Unasked) {
             out.push(BrowseEffect::Send(self.search()));
         }
@@ -212,7 +233,8 @@ impl Browse {
         let category_names: Vec<String> = std::iter::once("All".to_string()).chain(self.categories.iter().map(|(_, name)| name.clone())).collect();
         let category_labels: Vec<&str> = category_names.iter().map(String::as_str).collect();
         let filters_h = chips(ui, 0.0, 0.0, wide, &class_labels).1 + 12.0 + chips(ui, 0.0, 0.0, wide, &sort_labels).1 + chips(ui, 0.0, 0.0, wide, &category_labels).1;
-        let content_h = 44.0 + 40.0 + filters_h + 56.0 + 40.0 + 320.0_f32.max(rows.len() as f32 * (ROW + 8.0) + 80.0);
+        let target_h = if maps { 30.0 } else { 30.0 + chips(ui, 0.0, 0.0, wide, &world_names).1 };
+        let content_h = 44.0 + 40.0 + target_h + filters_h + 56.0 + 40.0 + 320.0_f32.max(rows.len() as f32 * (ROW + 8.0) + 80.0);
         scroll(ui, "page:browse", area, content_h, |ui, mut area| {
             ui.shape(Shape::Text { rect: area.take_top(44.0), text: "Browse".into(), style: TextStyle::new(32.0, TEXT).bold().shadowed() });
             if let Some((message, ok)) = &self.said {
@@ -288,6 +310,22 @@ impl Browse {
                     out.push(BrowseEffect::Send(self.search()));
                 }
             }
+            // Where it goes: maps make a world of their own; the rest go into the chosen world.
+            if maps {
+                words(ui, area.take_top(30.0), "A map becomes a new world of its own.", 14.0, MUTED);
+            } else if worlds.is_empty() {
+                words(ui, area.take_top(30.0), "Make a world first, then add mods to it.", 14.0, PROBLEM);
+            } else {
+                words(ui, area.take_top(30.0), "Add to world:", 14.0, MUTED);
+                let (rects, used) = chips(ui, area.x, area.y, wide, &world_names);
+                area.take_top(used);
+                for ((id, name), rect) in worlds.iter().zip(rects) {
+                    let look = if *id == self.target { ButtonKind::Gold } else { ButtonKind::Stone };
+                    if button(ui, &format!("browse:world:{id}"), rect, name, look, self.installing.is_none()) {
+                        self.target = id.clone();
+                    }
+                }
+            }
             area.take_top(8.0);
             match &self.shown {
                 Shown::Unasked | Shown::Searching => words(ui, area.take_top(32.0), "Searching…", 16.0, MUTED),
@@ -315,11 +353,17 @@ impl Browse {
                 }
                 words(ui, Rect::new(left, panel.y + 55.0, w, 22.0), &facts, 12.0, MUTED);
                 let busy = self.installing.as_deref();
-                let label = if busy == Some(item.id.as_str()) { "Installing…" } else { "Install" };
-                if button(ui, &format!("browse:install:{}", item.id), Rect::new(panel.x + panel.w - 132.0, panel.y + 22.0, 120.0, 40.0), label, ButtonKind::Gold, busy.is_none()) {
+                let label = match (busy == Some(item.id.as_str()), maps) {
+                    (true, _) => "Checking…",
+                    (false, true) => "Add as world",
+                    (false, false) => "Add",
+                };
+                let ready = busy.is_none() && (maps || !self.target.is_empty());
+                if button(ui, &format!("browse:install:{}", item.id), Rect::new(panel.x + panel.w - 132.0, panel.y + 22.0, 120.0, 40.0), label, ButtonKind::Gold, ready) {
                     self.installing = Some(item.id.clone());
-                    self.said = None;
-                    out.push(BrowseEffect::Send(Request::StoreInstall { kind: self.install_kind().to_string(), id: item.id.clone() }));
+                    self.said = Some(("Downloading, checking and test-loading it on a hidden copy of the world. This takes about a minute…".into(), true));
+                    let world = if maps { String::new() } else { self.target.clone() };
+                    out.push(BrowseEffect::Send(Request::StoreInstall { kind: self.install_kind().to_string(), id: item.id.clone(), world }));
                 }
             }
             let pager = area.take_top(56.0);

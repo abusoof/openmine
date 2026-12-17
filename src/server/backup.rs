@@ -188,6 +188,25 @@ pub fn backup_offline(world_dir: &Path, level: &str, target: &Path) -> Result<()
     make(world_dir, target, |staging| copy_dir(&level_dir, &staging.join("worlds").join(level)))
 }
 
+/// The files of a world's level folder that are not world data but go with it: its packs,
+/// their lists and the record of the mods added to it.
+pub const PACK_FILES: [&str; 5] = ["behavior_packs", "resource_packs", "world_behavior_packs.json", "world_resource_packs.json", "oc24_mods.json"];
+
+/// Copies a world's packs and mod records next to a backup's copy of its level files. A running
+/// world's backup copies only what the server lists, which leaves these out.
+pub fn copy_world_packs(live_level: &Path, staged_level: &Path) -> Result<()> {
+    for name in PACK_FILES {
+        let from = live_level.join(name);
+        if from.is_dir() {
+            copy_dir(&from, &staged_level.join(name))?;
+        } else if from.is_file() {
+            std::fs::create_dir_all(staged_level).map_err(|e| Error::io("creating a backup folder", &e))?;
+            std::fs::copy(&from, staged_level.join(name)).map_err(|e| Error::io("copying a world file", &e))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).map_err(|e| Error::io("creating a backup folder", &e))?;
     for entry in crate::server::layout::read_dir(from)? {

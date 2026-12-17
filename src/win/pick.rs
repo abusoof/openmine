@@ -40,7 +40,7 @@ impl PickKind {
             PickKind::Folder => None,
             PickKind::Picture => Some(("Pictures", "*.jpg;*.jpeg;*.png;*.bmp;*.gif")),
             PickKind::World => Some(("Minecraft worlds", "*.mcworld;*.zip")),
-            PickKind::Pack => Some(("Minecraft packs", "*.mcpack;*.mcaddon;*.zip")),
+            PickKind::Pack => Some(("Minecraft mods, packs and worlds", "*.mcpack;*.mcaddon;*.mcworld;*.mctemplate;*.zip")),
             PickKind::Modpack => Some(("Modpacks", "*.ocmodpack")),
         }
     }

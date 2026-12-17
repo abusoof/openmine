@@ -1,6 +1,7 @@
 //! One Bedrock Dedicated Server: its files, its process and its backups.
 
 pub mod backup;
+pub mod content;
 pub mod import;
 pub mod extras;
 pub mod layout;

@@ -12,13 +12,13 @@ use crate::ui::edit::TextEdit;
 use crate::ui::accounts::{BotAction, BotForm, SettingsPageAction, SignIn, SignInAction, UpdateState, VersionsView, bot_page, settings_page, sign_in_dialog};
 use crate::ui::settings::{SettingsAction, SettingsData, SettingsForm, read_extras, read_rules, read_settings, settings_tab};
 use crate::ui::players::{PlayerAction, PlayerList, players_tab, read_players};
-use crate::ui::packs::{LibraryAction, PackAction, PackRow, Shelf, WorldPacks, library_page, packs_tab, read_library, read_world_packs};
+use crate::ui::packs::{LibraryAction, ModAction, PackRow, Shelf, WorldMods, WorldPacks, library_page, mods_tab, read_library, read_world_mods, read_world_packs};
 use crate::ui::setup::{ModpackAction, ModpackRow, SetupForm, modpacks_page, read_modpacks, read_setup, setup_page};
 use crate::ui::welcome::{Finding, NetState, WelcomeAction, findings_dialog, read_findings, read_net, welcome_page};
 use crate::ui::world::{BackupAction, BackupForm, BackupList, ConsoleState, HeaderAction, MenuChoice, Series, Tab, backup_date, backups_tab, console, header, overview, read_backups};
 use crate::win::pick::PickKind;
 use std::path::PathBuf;
-use crate::ui::icons::{HOME, LOGO, MODPACKS, MODS, RESOURCE_PACKS, SETTINGS, SHADERS, WORLD_SETUP};
+use crate::ui::icons::{HOME, LOGO, MODPACKS, MODS, SETTINGS, WORLD_SETUP};
 use crate::ui::link::LinkState;
 use crate::ui::model::{State, Status};
 use crate::ui::theme::{MUTED, PROBLEM, TEXT};
@@ -177,6 +177,7 @@ pub struct App {
     library_adding: bool,
     /// The packs of one world, and which world was last asked.
     world_packs: Option<(String, WorldPacks)>,
+    world_mods: Option<(String, WorldMods)>,
     packs_asked: Option<String>,
     /// A dialog that offers a list to choose from.
     chooser: Option<Chooser>,
@@ -235,6 +236,8 @@ pub enum Purpose {
     ImportFile,
     /// A pack file for the library.
     AddPack,
+    /// A mod, texture pack or world file for this world's Mods tab.
+    InstallMod(String),
     ImportModpack,
     /// The folder to export this modpack to.
     ExportModpack(String),
@@ -252,6 +255,7 @@ impl Purpose {
             Purpose::ImportWorld => "Choose a world folder",
             Purpose::ImportFile => "Choose a .mcworld file",
             Purpose::AddPack => "Choose a .mcpack, .mcaddon or .zip file",
+            Purpose::InstallMod(_) => "Choose a mod, texture pack or world file",
             Purpose::ImportModpack => "Choose a modpack file",
             Purpose::ExportModpack(_) => "Choose where to save the modpack",
             Purpose::DefaultBackupFolder => "Choose a folder for the backups",
@@ -266,7 +270,8 @@ impl Default for App {
     }
 }
 
-const SIDE_PAGES: [(&str, &crate::ui::draw::Art); 6] = [("Browse", &MODPACKS), ("World Setup", &WORLD_SETUP), ("Mods", &MODS), ("Resource Packs", &RESOURCE_PACKS), ("Shaders", &SHADERS), ("Modpacks", &MODPACKS)];
+/// Mods, texture packs and shaders live in each world's Mods tab; Browse finds new ones.
+const SIDE_PAGES: [(&str, &crate::ui::draw::Art); 3] = [("Browse", &MODS), ("World Setup", &WORLD_SETUP), ("Modpacks", &MODPACKS)];
 
 impl App {
     pub fn new() -> App {
@@ -319,6 +324,7 @@ impl App {
             library_asked: false,
             library_adding: false,
             world_packs: None,
+            world_mods: None,
             packs_asked: None,
             chooser: None,
             setup: SetupForm::default(),
@@ -447,6 +453,9 @@ impl App {
             return;
         }
         if let Some(request @ (Request::StoreKey(_) | Request::StoreSearch { .. } | Request::StoreInstall { .. })) = &asked {
+            if matches!(request, Request::StoreInstall { .. }) {
+                self.packs_asked = None;
+            }
             if let Some(url) = self.browse.reply(request, &reply) {
                 self.later.push(Effect::OpenUrl(url));
             }
@@ -469,6 +478,17 @@ impl App {
         }
         if matches!(asked, Some(Request::LibraryAdd { .. } | Request::LibraryRemove { .. } | Request::LibraryDefault { .. })) && reply.ok {
             self.library_asked = false;
+        }
+        if let Some(Request::World { id, action: WorldAction::Mods }) = &asked {
+            if reply.ok {
+                self.world_mods = Some((id.clone(), read_world_mods(&reply.data)));
+            }
+            return;
+        }
+        if let Some(Request::World { action: WorldAction::InstallMod(_) | WorldAction::SetMod { .. } | WorldAction::UndoMod(_), .. }) = &asked {
+            self.packs_asked = None;
+            self.banner = Some(reply.message);
+            return;
         }
         if let Some(Request::World { id, action: WorldAction::Packs }) = &asked {
             if reply.ok {
@@ -603,24 +623,6 @@ impl App {
         }
     }
 
-    /// Offers the library packs the world does not have yet.
-    fn choose_pack_for(&mut self, id: &str, have: Option<&WorldPacks>) {
-        let library = match &self.library {
-            Some(Ok(all)) => all.clone(),
-            _ => {
-                self.banner = Some("Reading the library… Press Add again in a moment.".into());
-                return;
-            }
-        };
-        let items: Vec<(String, Request)> = library
-            .iter()
-            .filter(|p| !have.is_some_and(|h| h.packs.iter().any(|w| w.uuid == p.uuid)))
-            .map(|p| (format!("{} {}", p.name, p.version), Request::World { id: id.to_string(), action: WorldAction::AddPack { kind: p.kind.clone(), uuid: p.uuid.clone(), version: p.version.clone() } }))
-            .collect();
-        let body = if library.is_empty() { "The library is empty. Add files on the Mods, Resource Packs or Shaders page." } else { "Choose a pack. The packs it needs come with it." };
-        self.chooser = Some(Chooser { title: format!("Add a pack to {}", self.name(id)), body: body.into(), items });
-    }
-
     fn chooser(&mut self, ui: &mut Ui, effects: &mut Vec<Effect>) {
         let Some(open) = self.chooser.clone() else { return };
         let shown = open.items.len().min(7);
@@ -699,6 +701,7 @@ impl App {
                 self.queued.push(Request::ModpackExport { name, path: target.to_string_lossy().into_owned() });
             }
             Purpose::DefaultBackupFolder => self.queued.push(Request::BackupFolder(Some(path))),
+            Purpose::InstallMod(id) => self.queued.push(Request::World { id, action: WorldAction::InstallMod(path) }),
             Purpose::AddPack => {
                 self.library_adding = true;
                 self.queued.push(Request::LibraryAdd { path });
@@ -1129,28 +1132,34 @@ impl App {
                     }
                     Tab::Packs => {
                         if self.packs_asked.as_ref() != Some(&id) {
-                            if self.world_packs.as_ref().is_some_and(|(of, _)| *of != id) {
-                                self.world_packs = None;
+                            if self.world_mods.as_ref().is_some_and(|(of, _)| *of != id) {
+                                self.world_mods = None;
                             }
                             self.packs_asked = Some(id.clone());
-                            effects.push(Effect::Send(Request::World { id: id.clone(), action: WorldAction::Packs }));
+                            effects.push(Effect::Send(Request::World { id: id.clone(), action: WorldAction::Mods }));
                         }
-                        let stopped = matches!(world.state, State::Stopped | State::Failed);
-                        let data = self.world_packs.as_ref().filter(|(of, _)| *of == id).map(|(_, d)| d.clone());
-                        for action in packs_tab(ui, area, data.as_ref(), stopped) {
-                            let send = |action| Effect::Send(Request::World { id: id.clone(), action });
+                        let busy = self.sent.values().find_map(|r| match r {
+                            Request::World { id: of, action: WorldAction::InstallMod(_) } if *of == id => Some("Checking the mod and test-loading it on a hidden copy of the world… (about a minute)"),
+                            Request::StoreInstall { world: of, .. } if *of == id => Some("Downloading the mod, then checking and test-loading it… (about a minute)"),
+                            Request::World { id: of, action: WorldAction::UndoMod(_) } if *of == id => Some("Backing up the world and taking the mod out…"),
+                            _ => None,
+                        });
+                        let data = self.world_mods.as_ref().filter(|(of, _)| *of == id).map(|(_, d)| d.clone());
+                        for action in mods_tab(ui, area, data.as_ref(), busy) {
                             match action {
-                                PackAction::Add => {
-                                    if !self.library_asked {
-                                        self.library_asked = true;
-                                        effects.push(Effect::Send(Request::Library));
-                                    }
-                                    self.choose_pack_for(&id, data.as_ref());
+                                ModAction::Browse => {
+                                    self.browse.set_world(&id);
+                                    self.page = Page::Browse;
                                 }
-                                PackAction::Set(pack, on) => effects.push(send(WorldAction::SetPack { kind: pack.kind, uuid: pack.uuid, on })),
-                                PackAction::Move(pack, up) => effects.push(send(WorldAction::MovePack { kind: pack.kind, uuid: pack.uuid, up })),
-                                PackAction::Remove(pack) => effects.push(send(WorldAction::RemovePack { kind: pack.kind, uuid: pack.uuid })),
-                                PackAction::BetaApis => effects.push(send(WorldAction::BetaApis)),
+                                ModAction::AddFile => effects.push(Effect::Pick { kind: PickKind::Pack, purpose: Purpose::InstallMod(id.clone()) }),
+                                ModAction::Set(card, on) => effects.push(Effect::Send(Request::World { id: id.clone(), action: WorldAction::SetMod { card, on } })),
+                                ModAction::Undo(card) => {
+                                    self.dialog = Some(Dialog {
+                                        title: format!("Take {} out of {}?", card.title, world.name),
+                                        body: "The world is backed up first, so this can be undone from Backups. Things the mod added that are in the world (blocks, items) may disappear.".into(),
+                                        buttons: vec![("Take it out".into(), ButtonKind::Danger, Some(Request::World { id: id.clone(), action: WorldAction::UndoMod(card.id) })), ("Cancel".into(), ButtonKind::Stone, None)],
+                                    });
+                                }
                             }
                         }
                     }
@@ -1350,7 +1359,8 @@ impl App {
                 }
             }
             Page::Browse => {
-                for effect in self.browse.page(ui, main) {
+                let worlds: Vec<(String, String)> = self.status.as_ref().map(|s| s.worlds.iter().map(|w| (w.id.clone(), w.name.clone())).collect()).unwrap_or_default();
+                for effect in self.browse.page(ui, main, &worlds) {
                     effects.push(match effect {
                         crate::ui::browse::BrowseEffect::Send(request) => Effect::Send(request),
                         crate::ui::browse::BrowseEffect::Open(url) => Effect::OpenUrl(url),

@@ -7,6 +7,7 @@ mod settings;
 mod players;
 mod versions;
 mod packs;
+mod mods;
 mod store;
 mod setup;
 mod network;
@@ -607,7 +608,7 @@ impl Inner {
             Request::Library => me.library(),
             Request::StoreKey(key) => me.store_set_key(key.as_deref()),
             Request::StoreSearch { kind, query, page, sort, category } => me.store_search(&kind, &query, page, &sort, &category),
-            Request::StoreInstall { kind, id } => me.store_install(&kind, &id),
+            Request::StoreInstall { kind, id, world } => me.store_install(&kind, &id, &world),
             Request::WorldSetup => me.world_setup(),
             Request::NetworkCheck => me.network_check(),
             Request::CheckUpdate => me.check_update(),
@@ -859,6 +860,10 @@ impl Inner {
             WorldAction::Restore(backup) => self.restore(id, &runner, &backup),
             WorldAction::SetVersion(version) => self.set_version(id, &runner, &version),
             WorldAction::Packs => self.packs_of(id),
+            WorldAction::Mods => self.mods_of(id),
+            WorldAction::InstallMod(path) => self.install_mod(id, &runner, Path::new(&path), None),
+            WorldAction::SetMod { card, on } => self.set_mod(id, &runner, &card, on),
+            WorldAction::UndoMod(card) => self.undo_mod(id, &runner, &card),
             WorldAction::AddPack { kind, uuid, version } => self.add_pack(id, &runner, &kind, &uuid, &version),
             WorldAction::SetPack { kind, uuid, on } => self.change_pack(id, &runner, &kind, &uuid, |level, pack| crate::server::packs::set_on(level, pack, on)),
             WorldAction::MovePack { kind, uuid, up } => self.change_pack(id, &runner, &kind, &uuid, |level, pack| crate::server::packs::move_pack(level, pack, up)),

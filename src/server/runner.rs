@@ -315,7 +315,15 @@ impl Run {
                 BackupStep::Resume => self.write("save resume\n"),
                 BackupStep::Copy(files) => {
                     let (world_dir, target) = (self.world_dir(), self.target());
-                    let result = make(&world_dir, &target, |staging| copy_truncated(&world_dir.join("worlds"), &files, &staging.join("worlds"))).map(|()| target);
+                    let level = files.first().and_then(|(name, _)| name.split(['/', '\\']).next()).map(String::from);
+                    let result = make(&world_dir, &target, |staging| {
+                        copy_truncated(&world_dir.join("worlds"), &files, &staging.join("worlds"))?;
+                        match &level {
+                            Some(level) => crate::server::backup::copy_world_packs(&world_dir.join("worlds").join(level), &staging.join("worlds").join(level)),
+                            None => Ok(()),
+                        }
+                    })
+                    .map(|()| target);
                     if let Some((run, _)) = &mut self.backup {
                         queue.extend(run.copied(result));
                     }

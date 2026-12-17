@@ -198,7 +198,7 @@ impl Inner {
         ])))
     }
 
-    pub(super) fn store_install(&self, kind: &str, id: &str) -> Result<Reply> {
+    pub(super) fn store_install(&self, kind: &str, id: &str, world: &str) -> Result<Reply> {
         let key = self.store_key().ok_or_else(|| Error::Invalid("Add your CurseForge key first.".into()))?;
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Error::Invalid("That is not a CurseForge project.".into()));
@@ -217,6 +217,9 @@ impl Inner {
                 None => reply,
             });
         };
+        if kind != "maps" && world.is_empty() {
+            return Err(Error::Invalid("Choose the world to add it to.".into()));
+        }
         let version = installed_versions(&self.home).into_iter().next();
         if kind == "maps" && version.is_none() {
             return Err(Error::Invalid("Download a server version first (Settings > Server versions).".into()));
@@ -228,9 +231,8 @@ impl Inner {
             crate::log::line(LOG, &format!("Downloading {file_name} from CurseForge."));
             WinHttp::new()?.download_file(&url.replace(' ', "%20"), &file, MAX_FILE, &allowed, &|_, _| {})?;
             if kind != "maps" {
-                let added = crate::server::packs::add(&self.home, &file)?;
-                let names: Vec<String> = added.iter().map(|p| p.name.clone()).collect();
-                return Ok(Reply::done(format!("{} is in your library. Open Mods or Resource Packs and press Add to world.", names.join(", "))));
+                let runner = self.runner(world)?;
+                return self.install_mod(world, &runner, &file, Some(&title));
             }
             let mut archive = crate::zip::Zip::open(&file)?;
             let has_level = archive.entries.iter().any(|e| e.name == "level.dat" || e.name == format!("{}level.dat", archive.common_folder()));

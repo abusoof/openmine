@@ -251,3 +251,121 @@ pub fn packs_tab(ui: &mut Ui, area: Rect, data: Option<&WorldPacks>, stopped: bo
     });
     actions
 }
+
+/// One card of a world's Mods tab: everything one install added.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ModCard {
+    pub id: String,
+    pub title: String,
+    /// `mod`, `texture` or `vibrant`.
+    pub kind: String,
+    pub on: bool,
+    pub parts: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// A world's mods and what is wrong with them.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct WorldMods {
+    pub cards: Vec<ModCard>,
+    pub problems: Vec<String>,
+}
+
+pub fn read_world_mods(data: &Json) -> WorldMods {
+    let list = |json: &Json, key: &str| match json.get(key) {
+        Some(Json::Arr(items)) => items.iter().filter_map(Json::str).map(String::from).collect(),
+        _ => Vec::new(),
+    };
+    let cards = match data.get("mods") {
+        Some(Json::Arr(items)) => items
+            .iter()
+            .map(|c| {
+                let text = |key: &str| c.get(key).and_then(Json::str).unwrap_or_default().to_string();
+                ModCard { id: text("id"), title: text("title"), kind: text("kind"), on: c.get("on").and_then(Json::bool).unwrap_or(false), parts: list(c, "parts"), notes: list(c, "notes") }
+            })
+            .filter(|c| !c.id.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    WorldMods { cards, problems: list(data, "problems") }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModAction {
+    /// Open Browse to add mods to this world.
+    Browse,
+    /// Pick a file to add.
+    AddFile,
+    Set(String, bool),
+    Undo(ModCard),
+}
+
+fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "texture" => "Texture Pack",
+        "vibrant" => "Vibrant Visuals",
+        _ => "Mod",
+    }
+}
+
+const CARD: f32 = 76.0;
+
+/// A world's Mods tab: one card per install. `busy` says what is running, like "Adding…".
+pub fn mods_tab(ui: &mut Ui, area: Rect, data: Option<&WorldMods>, busy: Option<&str>) -> Vec<ModAction> {
+    let mut actions = Vec::new();
+    let Some(data) = data else {
+        text(ui, Rect::new(area.x, area.y, area.w, 32.0), "Reading the mods…", 16.0, MUTED);
+        return actions;
+    };
+    let notes: usize = data.cards.iter().map(|c| c.notes.len()).sum();
+    let content_h = 56.0 + 30.0 + if busy.is_some() { 32.0 } else { 0.0 } + data.problems.len() as f32 * 26.0 + data.cards.len().max(1) as f32 * (CARD + 8.0) + notes as f32 * 20.0 + 80.0;
+    scroll(ui, "tab:mods", area, content_h, |ui, mut area| {
+        let bar = area.take_top(56.0);
+        let free = busy.is_none();
+        if button(ui, "mods:browse", Rect::new(bar.x, bar.y + 6.0, 180.0, 40.0), "Browse mods", ButtonKind::Gold, free) {
+            actions.push(ModAction::Browse);
+        }
+        if button(ui, "mods:file", Rect::new(bar.x + 192.0, bar.y + 6.0, 150.0, 40.0), "Add file…", ButtonKind::Stone, free) {
+            actions.push(ModAction::AddFile);
+        }
+        text(ui, Rect::new(bar.x + 356.0, bar.y + 6.0, (bar.w - 356.0).max(0.0), 40.0), ".mcpack, .mcaddon, .mcworld or .zip", 14.0, MUTED);
+        text(ui, area.take_top(30.0), "Each mod is checked and test-loaded on a hidden copy of the world before the world gets it.", 13.0, MUTED);
+        if let Some(busy) = busy {
+            text(ui, area.take_top(32.0), busy, 16.0, GOLD);
+        }
+        for problem in &data.problems {
+            ui.shape(Shape::Text { rect: area.take_top(26.0), text: format!("⚠ {problem}"), style: TextStyle::new(14.0, PROBLEM) });
+        }
+        if data.cards.is_empty() {
+            text(ui, area.take_top(32.0), "No mods yet. Press Browse mods to find some.", 16.0, MUTED);
+        }
+        for card in &data.cards {
+            let h = CARD + card.notes.len() as f32 * 20.0;
+            let slot = area.take_top(h + 8.0);
+            let panel = Rect::new(slot.x, slot.y, slot.w, h);
+            ui.shape(Shape::Panel { rect: panel });
+            let mut inner = Rect::new(panel.x + 14.0, panel.y + 8.0, panel.w - 22.0, h - 16.0);
+            let mut on = card.on;
+            let toggle = inner.take_left(64.0);
+            if switch(ui, &format!("mods:on:{}", card.id), Rect::new(toggle.x, panel.y + (CARD - 32.0) / 2.0, 56.0, 32.0), &mut on) && free {
+                actions.push(ModAction::Set(card.id.clone(), on));
+            }
+            inner.take_left(8.0);
+            let undo = inner.take_right(110.0);
+            inner.take_right(12.0);
+            let color = if card.on { TEXT } else { MUTED };
+            ui.shape(Shape::Text { rect: Rect::new(inner.x, inner.y, inner.w, 26.0), text: card.title.clone(), style: TextStyle::new(17.0, color).bold() });
+            let state = if card.on { "On" } else { "Off" };
+            text(ui, Rect::new(inner.x, inner.y + 26.0, inner.w, 20.0), &format!("{}  ·  {state}", kind_label(&card.kind)), 13.0, if card.on { RUNNING } else { GOLD });
+            text(ui, Rect::new(inner.x, inner.y + 44.0, inner.w, 18.0), &card.parts.join(", "), 12.0, MUTED);
+            for (i, note) in card.notes.iter().enumerate() {
+                text(ui, Rect::new(inner.x, inner.y + 62.0 + i as f32 * 20.0, inner.w, 20.0), &format!("⚠ {note}"), 12.0, PROBLEM);
+            }
+            if button(ui, &format!("mods:undo:{}", card.id), Rect::new(undo.x, panel.y + (CARD - 40.0) / 2.0, undo.w, 40.0), "Undo…", ButtonKind::Danger, free) {
+                actions.push(ModAction::Undo(card.clone()));
+            }
+        }
+        text(ui, area.take_top(32.0), "Undo takes a mod out of the world (the world is backed up first). Changes load when the world restarts; an empty world restarts by itself.", 13.0, MUTED);
+    });
+    actions
+}

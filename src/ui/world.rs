@@ -29,7 +29,7 @@ pub enum Tab {
     Packs,
 }
 
-pub const TABS: [(Tab, &str); 6] = [(Tab::Overview, "Overview"), (Tab::Packs, "Packs"), (Tab::Players, "Players"), (Tab::Settings, "Settings"), (Tab::Backups, "Backups"), (Tab::Console, "Console")];
+pub const TABS: [(Tab, &str); 6] = [(Tab::Overview, "Overview"), (Tab::Packs, "Mods"), (Tab::Players, "Players"), (Tab::Settings, "Settings"), (Tab::Backups, "Backups"), (Tab::Console, "Console")];
 
 /// An item of the world menu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -67,7 +67,7 @@ pub(super) fn start_sampling(inner: std::sync::Weak<Inner>) {
 }
 
 /// How long a restore waits for the world to stop.
-const STOP_WAIT: Duration = Duration::from_secs(60);
+pub(super) const STOP_WAIT: Duration = Duration::from_secs(60);
 /// The longer side of a world's picture, in pixels.
 const PICTURE_SIDE: u32 = 256;
 /// What shows through a see-through picture: the window's background colour.

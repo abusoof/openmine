@@ -34,6 +34,14 @@ pub enum WorldAction {
     SetBackup { enabled: bool, hour: u8, minute: u8, keep: u32, dir: Option<String> },
     /// The world's packs, in order, with what is wrong with them.
     Packs,
+    /// The world's mods, one card per install.
+    Mods,
+    /// Checks, test-loads and adds a .mcpack, .mcaddon, .mcworld or .zip file.
+    InstallMod(String),
+    /// Turns every pack of one card on or off.
+    SetMod { card: String, on: bool },
+    /// Takes one card's packs out of the world, after a backup.
+    UndoMod(String),
     /// Puts a library pack (and the packs it needs) into the world and turns it on.
     AddPack { kind: String, uuid: String, version: String },
     SetPack { kind: String, uuid: String, on: bool },
@@ -138,7 +146,8 @@ pub enum Request {
     /// `kind` is a CurseForge class id, or empty for the default; `sort` and `category` may be empty.
     StoreSearch { kind: String, query: String, page: u32, sort: String, category: String },
     /// Downloads a CurseForge project: a map becomes a world, packs go into the library.
-    StoreInstall { kind: String, id: String },
+    /// `world` gets a mod or texture pack; a map becomes a new world and needs none.
+    StoreInstall { kind: String, id: String, world: String },
     Shutdown,
 }
 
@@ -249,6 +258,13 @@ impl Request {
                     WorldAction::Restore(backup) => ("restore", Some(("backup", s(backup)))),
                     WorldAction::SetVersion(version) => ("set_version", Some(("version", s(version)))),
                     WorldAction::Packs => ("packs", None),
+                    WorldAction::Mods => ("mods", None),
+                    WorldAction::InstallMod(path) => ("install_mod", Some(("path", s(path)))),
+                    WorldAction::SetMod { card, on } => {
+                        fields.push(("card", s(card)));
+                        ("set_mod", Some(("on", Json::Bool(*on))))
+                    }
+                    WorldAction::UndoMod(card) => ("undo_mod", Some(("card", s(card)))),
                     WorldAction::AddPack { kind, uuid, version } => {
                         fields.extend([("kind", s(kind)), ("uuid", s(uuid))]);
                         ("add_pack", Some(("version", s(version))))
@@ -311,7 +327,7 @@ impl Request {
             Request::FindPlayer { gamertag, account } => named("find_player", vec![("gamertag", s(gamertag)), ("account", opt(account))]),
             Request::StoreKey(key) => named("store_key", vec![("key", opt(key))]),
             Request::StoreSearch { kind, query, page, sort, category } => named("store_search", vec![("kind", s(kind)), ("query", s(query)), ("page", n(page)), ("sort", s(sort)), ("category", s(category))]),
-            Request::StoreInstall { kind, id } => named("store_install", vec![("kind", s(kind)), ("id", s(id))]),
+            Request::StoreInstall { kind, id, world } => named("store_install", vec![("kind", s(kind)), ("id", s(id)), ("world", s(world))]),
             Request::Shutdown => named("shutdown", vec![]),
         };
         json.to_string()
@@ -399,6 +415,10 @@ impl Request {
                     }
                     "set_version" => WorldAction::SetVersion(need("version")?),
                     "packs" => WorldAction::Packs,
+                    "mods" => WorldAction::Mods,
+                    "install_mod" => WorldAction::InstallMod(need("path")?),
+                    "set_mod" => WorldAction::SetMod { card: need("card")?, on: flag("on")? },
+                    "undo_mod" => WorldAction::UndoMod(need("card")?),
                     "add_pack" => WorldAction::AddPack { kind: need("kind")?, uuid: need("uuid")?, version: need("version")? },
                     "set_pack" => WorldAction::SetPack { kind: need("kind")?, uuid: need("uuid")?, on: flag("on")? },
                     "move_pack" => WorldAction::MovePack { kind: need("kind")?, uuid: need("uuid")?, up: flag("up")? },
@@ -425,7 +445,7 @@ impl Request {
             "library" => Request::Library,
             "store_key" => Request::StoreKey(text("key")),
             "store_search" => Request::StoreSearch { kind: text("kind").unwrap_or_default(), query: text("query").unwrap_or_default(), page: json.get("page").map(|p| p.to_string()).and_then(|p| p.parse().ok()).unwrap_or(0), sort: text("sort").unwrap_or_default(), category: text("category").unwrap_or_default() },
-            "store_install" => Request::StoreInstall { kind: need("kind")?, id: need("id")? },
+            "store_install" => Request::StoreInstall { kind: need("kind")?, id: need("id")?, world: text("world").unwrap_or_default() },
             "world_setup" => Request::WorldSetup,
             "network_check" => Request::NetworkCheck,
             "check_update" => Request::CheckUpdate,

@@ -99,7 +99,7 @@ fn version_of(json: Option<&Json>) -> Option<[u32; 3]> {
 }
 
 /// Manifests may carry `//` and `/* */` comments, which JSON does not allow.
-fn strip_comments(text: &str) -> String {
+pub(crate) fn strip_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
     let mut in_string = false;
@@ -217,7 +217,7 @@ fn read_groups(home: &Path) -> Vec<Vec<String>> {
 }
 
 /// A pack's name without the words that only say which half of a mod it is.
-fn base_name(name: &str) -> String {
+pub(crate) fn base_name(name: &str) -> String {
     const HALF: [&str; 12] = ["bp", "rp", "behavior", "behaviour", "resource", "resources", "pack", "packs", "addon", "texture", "textures", "data"];
     let lower = name.to_lowercase();
     lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !HALF.contains(w)).collect::<Vec<_>>().join(" ")
@@ -258,7 +258,7 @@ pub fn find(packs: &[Pack], uuid: &str, version: Option<[u32; 3]>) -> Option<Pac
 }
 
 /// Every folder with a `manifest.json` under `dir`, at most four levels down.
-fn manifests(dir: &Path, depth: u32, found: &mut Vec<PathBuf>) {
+pub(crate) fn manifests(dir: &Path, depth: u32, found: &mut Vec<PathBuf>) {
     if dir.join("manifest.json").is_file() {
         found.push(dir.to_path_buf());
         return;
@@ -274,7 +274,7 @@ fn manifests(dir: &Path, depth: u32, found: &mut Vec<PathBuf>) {
 }
 
 /// Unpacks every `.mcpack`/`.zip` inside `dir` in place (an `.mcaddon` holds them), once.
-fn unpack_inner(dir: &Path) -> Result<()> {
+pub(crate) fn unpack_inner(dir: &Path) -> Result<()> {
     for entry in crate::server::layout::read_dir(dir)? {
         let path = entry.path();
         if path.is_dir() {
