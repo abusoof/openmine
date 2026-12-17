@@ -104,6 +104,25 @@ fn has_legacy_shader(dir: &Path, depth: u32) -> bool {
     })
 }
 
+/// Whether `dir` holds Vibrant Visuals content: lighting, atmosphere or PBR texture sets. A pack
+/// that only declares `pbr` support, without any of these, is an ordinary texture pack.
+fn has_vibrant_content(dir: &Path) -> bool {
+    const FOLDERS: [&str; 7] = ["atmospherics", "color_grading", "lighting", "local_lighting", "point_lights", "water", "shadows"];
+    FOLDERS.iter().any(|f| dir.join(f).is_dir()) || has_texture_set(dir, 5)
+}
+
+fn has_texture_set(dir: &Path, depth: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().any(|e| {
+        let path = e.path();
+        if path.is_dir() {
+            depth > 0 && has_texture_set(&path, depth - 1)
+        } else {
+            e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".texture_set.json")
+        }
+    })
+}
+
 /// Marketplace packs carry a `contents.json` that is encrypted, so it does not read as JSON.
 fn is_encrypted(dir: &Path) -> bool {
     match std::fs::read(dir.join("contents.json")) {
@@ -172,8 +191,8 @@ pub fn classify(dir: &Path, server: Option<[u32; 3]>) -> Candidate {
         (true, false) if has("script") => Ok(Class::BehaviorScript { beta }),
         (true, false) => Ok(Class::BehaviorData),
         (false, true) if capabilities.iter().any(|c| c == "raytraced") => Err(Refusal::Raytraced),
-        (false, true) if capabilities.iter().any(|c| c == "pbr") => Ok(Class::ResourceVibrant),
         (false, true) if has_legacy_shader(dir, 4) => Err(Refusal::LegacyShader),
+        (false, true) if has_vibrant_content(dir) => Ok(Class::ResourceVibrant),
         (false, true) => Ok(Class::Resource),
         _ => Err(Refusal::Unknown),
     };

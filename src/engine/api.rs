@@ -38,6 +38,8 @@ pub enum WorldAction {
     Mods,
     /// Checks, test-loads and adds a .mcpack, .mcaddon, .mcworld or .zip file.
     InstallMod(String),
+    /// Adds a library pack, and the packs that come with it, through the same checks as a file.
+    InstallLibrary { kind: String, uuid: String, version: String },
     /// Turns every pack of one card on or off.
     SetMod { card: String, on: bool },
     /// Takes one card's packs out of the world, after a backup.
@@ -265,6 +267,10 @@ impl Request {
                         ("set_mod", Some(("on", Json::Bool(*on))))
                     }
                     WorldAction::UndoMod(card) => ("undo_mod", Some(("card", s(card)))),
+                    WorldAction::InstallLibrary { kind, uuid, version } => {
+                        fields.extend([("kind", s(kind)), ("uuid", s(uuid))]);
+                        ("install_library", Some(("version", s(version))))
+                    }
                     WorldAction::AddPack { kind, uuid, version } => {
                         fields.extend([("kind", s(kind)), ("uuid", s(uuid))]);
                         ("add_pack", Some(("version", s(version))))
@@ -419,6 +425,7 @@ impl Request {
                     "install_mod" => WorldAction::InstallMod(need("path")?),
                     "set_mod" => WorldAction::SetMod { card: need("card")?, on: flag("on")? },
                     "undo_mod" => WorldAction::UndoMod(need("card")?),
+                    "install_library" => WorldAction::InstallLibrary { kind: need("kind")?, uuid: need("uuid")?, version: need("version")? },
                     "add_pack" => WorldAction::AddPack { kind: need("kind")?, uuid: need("uuid")?, version: need("version")? },
                     "set_pack" => WorldAction::SetPack { kind: need("kind")?, uuid: need("uuid")?, on: flag("on")? },
                     "move_pack" => WorldAction::MovePack { kind: need("kind")?, uuid: need("uuid")?, up: flag("up")? },

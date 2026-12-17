@@ -232,7 +232,7 @@ impl Inner {
             WinHttp::new()?.download_file(&url.replace(' ', "%20"), &file, MAX_FILE, &allowed, &|_, _| {})?;
             if kind != "maps" {
                 let runner = self.runner(world)?;
-                return self.install_mod(world, &runner, &file, Some(&title));
+                return self.install_mod(world, &runner, super::mods::Source::File(&file), Some(&title));
             }
             let mut archive = crate::zip::Zip::open(&file)?;
             let has_level = archive.entries.iter().any(|e| e.name == "level.dat" || e.name == format!("{}level.dat", archive.common_folder()));

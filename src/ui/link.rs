@@ -58,7 +58,7 @@ pub fn is_long(request: &Request) -> bool {
             | Request::ModpackApply { .. }
             | Request::ModpackExport { .. }
             | Request::ModpackImport { .. }
-            | Request::World { action: WorldAction::AddPack { .. } | WorldAction::BetaApis | WorldAction::InstallMod(_) | WorldAction::UndoMod(_), .. }
+            | Request::World { action: WorldAction::AddPack { .. } | WorldAction::BetaApis | WorldAction::InstallMod(_) | WorldAction::InstallLibrary { .. } | WorldAction::UndoMod(_), .. }
             | Request::OnlineVersions
             | Request::InstallVersion { .. }
             | Request::World { action: WorldAction::Export(_) | WorldAction::SetVersion(_), .. }

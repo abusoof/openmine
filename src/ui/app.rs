@@ -18,7 +18,7 @@ use crate::ui::welcome::{Finding, NetState, WelcomeAction, findings_dialog, read
 use crate::ui::world::{BackupAction, BackupForm, BackupList, ConsoleState, HeaderAction, MenuChoice, Series, Tab, backup_date, backups_tab, console, header, overview, read_backups};
 use crate::win::pick::PickKind;
 use std::path::PathBuf;
-use crate::ui::icons::{HOME, LOGO, MODPACKS, MODS, SETTINGS, WORLD_SETUP};
+use crate::ui::icons::{HOME, LOGO, MODPACKS, MODS, RESOURCE_PACKS, SETTINGS, SHADERS, WORLD_SETUP};
 use crate::ui::link::LinkState;
 use crate::ui::model::{State, Status};
 use crate::ui::theme::{MUTED, PROBLEM, TEXT};
@@ -270,8 +270,8 @@ impl Default for App {
     }
 }
 
-/// Mods, texture packs and shaders live in each world's Mods tab; Browse finds new ones.
-const SIDE_PAGES: [(&str, &crate::ui::draw::Art); 3] = [("Browse", &MODS), ("World Setup", &WORLD_SETUP), ("Modpacks", &MODPACKS)];
+/// The library is sorted into pages by what each pack really is; Browse finds new ones.
+const SIDE_PAGES: [(&str, &crate::ui::draw::Art); 6] = [("Browse", &MODPACKS), ("Mods", &MODS), ("Texture Packs", &RESOURCE_PACKS), ("Vibrant Visuals", &SHADERS), ("World Setup", &WORLD_SETUP), ("Modpacks", &MODPACKS)];
 
 impl App {
     pub fn new() -> App {
@@ -455,6 +455,7 @@ impl App {
         if let Some(request @ (Request::StoreKey(_) | Request::StoreSearch { .. } | Request::StoreInstall { .. })) = &asked {
             if matches!(request, Request::StoreInstall { .. }) {
                 self.packs_asked = None;
+                self.library_asked = false;
             }
             if let Some(url) = self.browse.reply(request, &reply) {
                 self.later.push(Effect::OpenUrl(url));
@@ -485,8 +486,9 @@ impl App {
             }
             return;
         }
-        if let Some(Request::World { action: WorldAction::InstallMod(_) | WorldAction::SetMod { .. } | WorldAction::UndoMod(_), .. }) = &asked {
+        if let Some(Request::World { action: WorldAction::InstallMod(_) | WorldAction::InstallLibrary { .. } | WorldAction::SetMod { .. } | WorldAction::UndoMod(_), .. }) = &asked {
             self.packs_asked = None;
+            self.library_asked = false;
             self.banner = Some(reply.message);
             return;
         }
@@ -1139,7 +1141,7 @@ impl App {
                             effects.push(Effect::Send(Request::World { id: id.clone(), action: WorldAction::Mods }));
                         }
                         let busy = self.sent.values().find_map(|r| match r {
-                            Request::World { id: of, action: WorldAction::InstallMod(_) } if *of == id => Some("Checking the mod and test-loading it on a hidden copy of the world… (about a minute)"),
+                            Request::World { id: of, action: WorldAction::InstallMod(_) | WorldAction::InstallLibrary { .. } } if *of == id => Some("Checking the mod and test-loading it on a hidden copy of the world… (about a minute)"),
                             Request::StoreInstall { world: of, .. } if *of == id => Some("Downloading the mod, then checking and test-loading it… (about a minute)"),
                             Request::World { id: of, action: WorldAction::UndoMod(_) } if *of == id => Some("Backing up the world and taking the mod out…"),
                             _ => None,
@@ -1343,9 +1345,9 @@ impl App {
                                 .worlds
                                 .iter()
                                 .filter(|w| !pack.worlds.contains(&w.id))
-                                .map(|w| (w.name.clone(), Request::World { id: w.id.clone(), action: WorldAction::AddPack { kind: pack.kind.clone(), uuid: pack.uuid.clone(), version: pack.version.clone() } }))
+                                .map(|w| (w.name.clone(), Request::World { id: w.id.clone(), action: WorldAction::InstallLibrary { kind: pack.kind.clone(), uuid: pack.uuid.clone(), version: pack.version.clone() } }))
                                 .collect();
-                            self.chooser = Some(Chooser { title: format!("Add {} to a world", pack.name), body: "It is turned on there. It takes effect when the world restarts.".into(), items });
+                            self.chooser = Some(Chooser { title: format!("Add {} to a world", pack.name), body: "It is checked and test-loaded on a hidden copy of the world first (about a minute).".into(), items });
                         }
                         LibraryAction::Remove(pack) => {
                             let used = if pack.worlds.is_empty() { "No world has it.".to_string() } else { format!("{} keep their own copy.", pack.worlds.iter().map(|w| world_name(w)).collect::<Vec<_>>().join(", ")) };

@@ -50,11 +50,33 @@ impl Inner {
                 if let Json::Obj(fields) = &mut json {
                     fields.push(("worlds".into(), Json::Arr(using)));
                     fields.push(("default".into(), Json::Bool(defaults.contains(&default_key(pack)))));
+                    // Its page comes from what the pack really is, read from its files.
+                    let (class, why) = match crate::server::content::classify(&pack.folder, None).class {
+                        Ok(crate::server::content::Class::BehaviorData) => ("mod", String::new()),
+                        Ok(crate::server::content::Class::BehaviorScript { beta: false }) => ("script", String::new()),
+                        Ok(crate::server::content::Class::BehaviorScript { beta: true }) => ("script-beta", String::new()),
+                        Ok(crate::server::content::Class::Resource) => ("texture", String::new()),
+                        Ok(crate::server::content::Class::ResourceVibrant) => ("vibrant", String::new()),
+                        Err(refusal) => ("refused", refusal.words(&pack.name)),
+                    };
+                    fields.push(("class".into(), s(class)));
+                    fields.push(("why".into(), s(why)));
                 }
                 json
             })
             .collect();
         Ok(Reply::done("Library").with(obj(vec![("packs", Json::Arr(items))])))
+    }
+
+    /// Adds a library pack and the packs that come with it to a world, through every check.
+    pub(super) fn install_library(&self, id: &str, runner: &WorldRunner, kind: &str, uuid: &str, version: &str) -> Result<Reply> {
+        let (kind, version) = (kind_of(kind)?, version_of(version)?);
+        let all = library(&self.home);
+        let pack = find(&all, uuid, Some(version)).filter(|p| p.kind == kind).ok_or_else(|| Error::Invalid("That pack is not in the library.".into()))?;
+        let mut dirs = vec![pack.folder.clone()];
+        dirs.extend(packs_fs::companions(&self.home, &all, &pack).into_iter().map(|p| p.folder));
+        dirs.dedup();
+        self.install_mod(id, runner, super::mods::Source::Library(dirs), None)
     }
 
     pub(super) fn library_add(&self, path: &str) -> Result<Reply> {

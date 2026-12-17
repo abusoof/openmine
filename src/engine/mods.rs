@@ -20,6 +20,14 @@ const SETTLE: Duration = Duration::from_secs(15);
 const STOP_LIMIT: Duration = Duration::from_secs(30);
 const NO_WINDOW: u32 = 0x0800_0000;
 
+/// Where a mod comes from.
+pub(super) enum Source<'a> {
+    /// A downloaded or picked file: a .mcpack, .mcaddon, .mcworld or .zip.
+    File(&'a Path),
+    /// Pack folders of the library: a pack and the packs that come with it.
+    Library(Vec<PathBuf>),
+}
+
 /// One install, as recorded in the world.
 #[derive(Clone, Debug, PartialEq)]
 struct Record {
@@ -299,7 +307,7 @@ impl Inner {
     }
 
     /// Adds the mod, texture pack or map in `path` to world `id`, through every gate.
-    pub(super) fn install_mod(&self, id: &str, runner: &WorldRunner, path: &Path, title: Option<&str>) -> Result<Reply> {
+    pub(super) fn install_mod(&self, id: &str, runner: &WorldRunner, source: Source, title: Option<&str>) -> Result<Reply> {
         let world = self.world_config(id)?;
         if let WorldState::Running { players } = runner.state()
             && !players.is_empty()
@@ -310,7 +318,7 @@ impl Inner {
         let scratch = self.home.join("downloads").join(format!("mod-{}", lock(&self.config).new_id()));
         let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&scratch).map_err(|e| Error::io("creating the downloads folder", &e))?;
-        let result = self.install_from(id, runner, &world, path, title, &scratch);
+        let result = self.install_from(id, runner, &world, &source, title, &scratch);
         remove_dir_retrying(&scratch);
         if let Err(e) = &result {
             crate::log::line(LOG, &format!("A mod was not added to world {id}: {e}"));
@@ -318,14 +326,21 @@ impl Inner {
         result
     }
 
-    fn install_from(&self, id: &str, runner: &WorldRunner, world: &WorldConfig, path: &Path, title: Option<&str>, scratch: &Path) -> Result<Reply> {
+    fn install_from(&self, id: &str, runner: &WorldRunner, world: &WorldConfig, source: &Source, title: Option<&str>, scratch: &Path) -> Result<Reply> {
         // Gate 1: what it is.
-        let found = content::inspect(path, scratch, content::server_version(&world.version))?;
-        if found.world.is_some() {
-            let mut reply = self.import_world(&path.to_string_lossy(), title, &world.version)?;
-            reply.message = format!("This is a whole world (a map), so it became a new world. {}", reply.message);
-            return Ok(reply);
-        }
+        let server = content::server_version(&world.version);
+        let found = match source {
+            Source::File(path) => {
+                let found = content::inspect(path, scratch, server)?;
+                if found.world.is_some() {
+                    let mut reply = self.import_world(&path.to_string_lossy(), title, &world.version)?;
+                    reply.message = format!("This is a whole world (a map), so it became a new world. {}", reply.message);
+                    return Ok(reply);
+                }
+                found
+            }
+            Source::Library(dirs) => content::Inspection { packs: dirs.iter().map(|d| content::classify(d, server)).collect(), world: None },
+        };
         // Gate 2: every part it needs.
         let level = self.level_dir(id)?;
         let in_world: Vec<String> = world_packs(&level).iter().map(|p| p.pack.uuid.clone()).collect();
@@ -356,6 +371,12 @@ impl Inner {
             runner.send(Input::Start);
         }
         applied?;
+        // A file's packs also go to the library, sorted into its pages by what they are.
+        if let Source::File(path) = source
+            && let Err(e) = packs_fs::add(&self.home, path)
+        {
+            crate::log::line(LOG, &format!("{name} is in the world but not in the library: {e}"));
+        }
         let mut words = format!("{name} is in {}. It passed the test run. The world was backed up first.", world.name);
         if plan.beta {
             words.push_str(" It uses beta scripts, so Beta APIs is on; a server update may break it.");

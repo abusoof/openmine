@@ -21,8 +21,8 @@ impl Shelf {
     pub fn title(self) -> &'static str {
         match self {
             Shelf::Mods => "Mods",
-            Shelf::ResourcePacks => "Resource Packs",
-            Shelf::Shaders => "Shaders",
+            Shelf::ResourcePacks => "Texture Packs",
+            Shelf::Shaders => "Vibrant Visuals",
         }
     }
 
@@ -32,17 +32,18 @@ impl Shelf {
 
     fn holds(self, pack: &PackRow) -> bool {
         match self {
-            Shelf::Mods => pack.kind == "behavior",
-            Shelf::ResourcePacks => pack.kind == "resource" && !pack.shader,
-            Shelf::Shaders => pack.kind == "resource" && pack.shader,
+            // The page comes from what the files are, not from the file's name or where it came from.
+            Shelf::Mods => matches!(pack.class.as_str(), "mod" | "script" | "script-beta") || (pack.class == "refused" && pack.kind == "behavior"),
+            Shelf::ResourcePacks => pack.class == "texture" || (pack.class == "refused" && pack.kind == "resource"),
+            Shelf::Shaders => pack.class == "vibrant",
         }
     }
 
     fn about(self) -> &'static str {
         match self {
-            Shelf::Mods => "Behavior packs and add-ons. A mod's own resource pack is added with it.",
+            Shelf::Mods => "Add-ons that change the game: new blocks, items, mobs and rules. A mod's own textures come with it.",
             Shelf::ResourcePacks => "Textures, sounds and models. Players download them when they join.",
-            Shelf::Shaders => "Resource packs made for Vibrant Visuals or ray tracing. Each player turns them on from their own device.",
+            Shelf::Shaders => "Texture packs made for Vibrant Visuals: real lighting, shadows and reflections on devices that support it.",
         }
     }
 }
@@ -63,6 +64,24 @@ pub struct PackRow {
     pub default: bool,
     /// World: on.
     pub on: bool,
+    /// Library: what the files are: mod, script, script-beta, texture, vibrant or refused.
+    pub class: String,
+    /// Library: why a refused pack cannot go into a world.
+    pub why: String,
+}
+
+impl PackRow {
+    /// What the pack is, in a player's words.
+    pub fn class_words(&self) -> &'static str {
+        match self.class.as_str() {
+            "mod" => "Mod",
+            "script" => "Script mod",
+            "script-beta" => "Script mod · beta scripts, a server update may break it",
+            "texture" => "Texture pack",
+            "vibrant" => "Vibrant Visuals",
+            _ => "Cannot be used on a server",
+        }
+    }
 }
 
 fn pack_row(json: &Json) -> Option<PackRow> {
@@ -72,7 +91,7 @@ fn pack_row(json: &Json) -> Option<PackRow> {
         Some(Json::Arr(items)) => items.iter().filter_map(Json::str).map(String::from).collect(),
         _ => Vec::new(),
     };
-    let row = PackRow { kind: text("kind"), uuid: text("uuid"), version: text("version"), name: text("name"), description: text("description"), shader: flag("shader"), beta: flag("beta"), worlds, default: flag("default"), on: flag("on") };
+    let row = PackRow { kind: text("kind"), uuid: text("uuid"), version: text("version"), name: text("name"), description: text("description"), shader: flag("shader"), beta: flag("beta"), worlds, default: flag("default"), on: flag("on"), class: text("class"), why: text("why") };
     (!row.uuid.is_empty()).then_some(row)
 }
 
@@ -127,7 +146,7 @@ pub fn library_page(ui: &mut Ui, area: Rect, shelf: Shelf, library: Option<&Resu
         if button(ui, &format!("library:add:{}", shelf.title()), Rect::new(bar.x, bar.y + 6.0, 160.0, 40.0), label, ButtonKind::Gold, !adding) {
             actions.push(LibraryAction::AddFile);
         }
-        text(ui, Rect::new(bar.x + 176.0, bar.y + 6.0, bar.w - 176.0, 40.0), ".mcpack, .mcaddon or .zip", 14.0, MUTED);
+        text(ui, Rect::new(bar.x + 176.0, bar.y + 6.0, bar.w - 176.0, 40.0), "Each file is sorted into Mods, Texture Packs or Vibrant Visuals by what is inside it.", 14.0, MUTED);
         area.take_top(8.0);
         match library {
             None => text(ui, area.take_top(32.0), "Reading the library…", 16.0, MUTED),
@@ -148,15 +167,20 @@ pub fn library_page(ui: &mut Ui, area: Rect, shelf: Shelf, library: Option<&Resu
             let default = inner.take_right(120.0);
             inner.take_right(12.0);
             ui.shape(Shape::Text { rect: Rect::new(inner.x, inner.y, inner.w, 26.0), text: format!("{}  {}", pack.name, pack.version), style: TextStyle::new(17.0, TEXT).bold() });
-            let used = if pack.worlds.is_empty() { "In no world".to_string() } else { format!("In {}", pack.worlds.iter().map(|w| world_name(w)).collect::<Vec<_>>().join(", ")) };
-            text(ui, Rect::new(inner.x, inner.y + 26.0, inner.w, 24.0), &used, 13.0, MUTED);
+            let refused = pack.class == "refused";
+            if refused {
+                text(ui, Rect::new(inner.x, inner.y + 26.0, inner.w, 24.0), &format!("⚠ {}", pack.why), 12.0, PROBLEM);
+            } else {
+                let used = if pack.worlds.is_empty() { "in no world".to_string() } else { format!("in {}", pack.worlds.iter().map(|w| world_name(w)).collect::<Vec<_>>().join(", ")) };
+                text(ui, Rect::new(inner.x, inner.y + 26.0, inner.w, 24.0), &format!("{}  ·  {used}", pack.class_words()), 13.0, MUTED);
+            }
             let (y, h) = (panel.y + (ROW - 40.0) / 2.0, 40.0);
             let default_kind = if pack.default { ButtonKind::Gold } else { ButtonKind::Stone };
             let default_label = if pack.default { "Default ✓" } else { "Default" };
-            if button(ui, &format!("library:default:{key}"), Rect::new(default.x, y, default.w, h), default_label, default_kind, true) {
+            if button(ui, &format!("library:default:{key}"), Rect::new(default.x, y, default.w, h), default_label, default_kind, !refused) {
                 actions.push(LibraryAction::Default(pack.clone(), !pack.default));
             }
-            if button(ui, &format!("library:world:{key}"), Rect::new(add.x, y, add.w, h), "Add to world…", ButtonKind::Stone, true) {
+            if button(ui, &format!("library:world:{key}"), Rect::new(add.x, y, add.w, h), "Add to world…", ButtonKind::Stone, !refused) {
                 actions.push(LibraryAction::AddToWorld(pack.clone()));
             }
             if button(ui, &format!("library:remove:{key}"), Rect::new(remove.x, y, remove.w, h), "Remove…", ButtonKind::Danger, true) {
