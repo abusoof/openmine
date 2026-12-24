@@ -16,10 +16,15 @@ const TRAY_EVENT: u32 = WM_APP + 1;
 /// Asks the window to close, from any thread.
 const CLOSE: u32 = WM_APP + 2;
 const NIM_ADD: u32 = 0;
+const NIM_MODIFY: u32 = 1;
 const NIM_DELETE: u32 = 2;
 const NIF_MESSAGE: u32 = 1;
 const NIF_ICON: u32 = 2;
 const NIF_TIP: u32 = 4;
+const NIF_INFO: u32 = 0x10;
+const NIIF_WARNING: u32 = 2;
+/// The person clicked a notification.
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const IDI_APPLICATION: usize = 32512;
 const MF_STRING: u32 = 0;
 const TPM_RIGHTBUTTON: u32 = 0x2;
@@ -158,7 +163,7 @@ extern "system" fn window_proc(window: *mut c_void, message: u32, wparam: usize,
             let event = (lparam & 0xFFFF) as u32;
             match event {
                 WM_RBUTTONUP => show_menu(window, tray),
-                WM_LBUTTONDBLCLK => (tray.on_command)(0),
+                WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => (tray.on_command)(0),
                 _ => {}
             }
             0
@@ -255,6 +260,27 @@ pub fn run(items: &[&str], on_command: impl Fn(usize) + Send + Sync + 'static, o
     Ok(())
 }
 
+/// Shows a Windows notification from the icon. Works from any thread; without an icon it does
+/// nothing. A click on it opens the app.
+pub fn notify(title: &str, text: &str) {
+    let window = WINDOW.load(Ordering::SeqCst);
+    if window.is_null() {
+        return;
+    }
+    let mut data = icon_data(window);
+    data.flags = NIF_INFO;
+    data.info_flags = NIIF_WARNING;
+    // The last slot of each stays zero.
+    for (slot, unit) in data.info_title.iter_mut().zip(title.encode_utf16().take(63)) {
+        *slot = unit;
+    }
+    for (slot, unit) in data.info.iter_mut().zip(text.encode_utf16().take(255)) {
+        *slot = unit;
+    }
+    // SAFETY: `data` is a filled NOTIFYICONDATAW that names the icon by window and id.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
 /// Removes the icon and ends `run`. Works from any thread.
 pub fn close() {
     let window = WINDOW.load(Ordering::SeqCst);
@@ -305,11 +331,12 @@ unsafe extern "system" {
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
 }
 
-/// Our own icon (resource 1, from build.rs), or the stock one if it is missing.
+/// Our own icon (resource 1 from build.rs), or the stock one if it is missing.
 fn app_icon() -> *mut c_void {
     // SAFETY: null asks for this program's own module; ids stand in for names, as the API allows.
     unsafe {
-        let own = LoadIconW(GetModuleHandleW(std::ptr::null()), std::ptr::without_provenance(1));
+        let module = GetModuleHandleW(std::ptr::null());
+        let own = LoadIconW(module, std::ptr::without_provenance(1));
         if own.is_null() { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION as *const u16) } else { own }
     }
 }

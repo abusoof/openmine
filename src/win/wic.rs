@@ -17,6 +17,7 @@ const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const CACHE_ON_LOAD: u32 = 2;
 const ENCODER_NO_CACHE: u32 = 2;
+const LINEAR: u32 = 1;
 const FANT: u32 = 3;
 
 pub enum Format {
@@ -110,6 +111,32 @@ pub fn save_jpeg_from(source: &Path, target: &Path, max_side: u32, background: u
         let _ = std::fs::remove_file(&staging);
     }
     written
+}
+
+/// The middle square of a picture file, `side` pixels wide, as premultiplied 0xAARRGGBB.
+pub fn square(path: &Path, side: u32) -> Result<Vec<u32>> {
+    let wic = Wic::new()?;
+    let picture = wic.load(path)?;
+    let (w, h) = size(&picture)?;
+    if w == 0 || h == 0 || side == 0 {
+        return Err(Error::Invalid("The picture is empty.".into()));
+    }
+    let scale = side as f64 / w.min(h) as f64;
+    let (nw, nh) = (((w as f64 * scale).round() as u32).max(side), ((h as f64 * scale).round() as u32).max(side));
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: IWICImagingFactory::CreateBitmapScaler, slot 11.
+    check(unsafe { call!(wic.0, 11, fn(*mut *mut c_void) -> i32, &mut raw) }, "CreateBitmapScaler")?;
+    let scaler = out(raw, "CreateBitmapScaler")?;
+    let way = if scale < 1.0 { FANT } else { LINEAR };
+    // SAFETY: IWICBitmapScaler::Initialize, slot 8: source, size, interpolation.
+    check(unsafe { call!(scaler, 8, fn(*mut c_void, u32, u32, u32) -> i32, picture.as_raw(), nw, nh, way) }, "Scaler.Initialize")?;
+    let middle = [((nw - side) / 2) as i32, ((nh - side) / 2) as i32, side as i32, side as i32];
+    let mut bytes = vec![0u8; (side * side * 4) as usize];
+    // SAFETY: IWICBitmapSource::CopyPixels, slot 7; a WICRect inside the picture, and a buffer of
+    // `side` rows of `side * 4` bytes.
+    let hr = unsafe { call!(scaler, 7, fn(*const [i32; 4], u32, u32, *mut u8) -> i32, &middle, side * 4, bytes.len() as u32, bytes.as_mut_ptr()) };
+    check(hr, "CopyPixels")?;
+    Ok(bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p)).collect())
 }
 
 /// A premultiplied 0xAARRGGBB pixel laid on an opaque background.

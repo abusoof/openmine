@@ -1,0 +1,658 @@
+// The dialogs that open over the page.
+
+import { Theme, Icons } from "theme.slint";
+import { App, Confirm, Ask, WorldForm, Findings, SignIn, BotForm, Home } from "models.slint";
+import { Words, Small, Para, H2, Copyable, Icon, Spinner, Btn, IconBtn, Look, Press, Switch, LineInput, NumberInput, Select, Card, Row, Note, Field, Gap, Scroller } from "widgets.slint";
+
+// The panel of a dialog. When there is more in it than the window has room for, it scrolls.
+export component Frame inherits Rectangle {
+    in property <length> wide: 560px;
+
+    width: min(root.wide, App.window-width - 48px);
+    height: min(inside.preferred-height + 2px, App.window-height - 48px);
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line-2;
+    border-radius: 14px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-blur: 32px;
+    drop-shadow-offset-y: 12px;
+    forward-focus: quiet;
+
+    // A click beside the controls stays in the dialog.
+    TouchArea { }
+
+    // Holds the focus while no control has it, so Escape is heard.
+    quiet := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        focus-on-tab-navigation: false;
+    }
+
+    Scroller {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+
+        inside := VerticalLayout {
+            padding: 22px;
+            alignment: start;
+
+            @children
+        }
+    }
+}
+
+export component SheetHead inherits HorizontalLayout {
+    in property <string> text;
+
+    spacing: 12px;
+    cross-axis-alignment: center;
+
+    H2 {
+        horizontal-stretch: 1;
+        text: root.text;
+        wrap: word-wrap;
+    }
+
+    IconBtn {
+        icon: Icons.cross;
+        tip: "Close";
+        clicked => {
+            App.close-sheet();
+        }
+    }
+}
+
+component Actions inherits HorizontalLayout {
+    in property <string> cancel: "Cancel";
+    in property <string> ok;
+    in property <bool> danger;
+    in property <string> key;
+    in property <length> letters: 14px;
+    callback done();
+
+    padding-top: 20px;
+    spacing: 8px;
+    alignment: end;
+
+    Btn {
+        text: root.cancel;
+        letters: root.letters;
+        clicked => {
+            App.close-sheet();
+        }
+    }
+
+    Btn {
+        text: root.ok;
+        letters: root.letters;
+        look: root.danger ? Look.solid-danger : Look.primary;
+        key: root.key;
+        clicked => {
+            root.done();
+        }
+    }
+}
+
+// The two small dialogs, with small letters: a yes or no, and one line of text.
+export component ConfirmSheet inherits Frame {
+    wide: 440px;
+    init => {
+        self.focus();
+    }
+
+    H2 {
+        text: Confirm.heading;
+        wrap: word-wrap;
+    }
+
+    Gap {
+        size: 6px;
+    }
+
+    Para {
+        text: Confirm.text;
+        font-size: 12.5px;
+    }
+
+    Actions {
+        cancel: Confirm.cancel;
+        ok: Confirm.ok;
+        danger: Confirm.danger;
+        letters: 12.5px;
+        done => {
+            Confirm.yes();
+        }
+    }
+}
+
+export component AskSheet inherits Frame {
+    wide: 440px;
+    init => {
+        line.focus();
+    }
+
+    H2 {
+        text: Ask.heading;
+        wrap: word-wrap;
+    }
+
+    if Ask.note != "": VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+
+        Para {
+            text: Ask.note;
+            font-size: 12.5px;
+        }
+    }
+
+    HorizontalLayout {
+        padding-top: 11px;
+        padding-bottom: 11px;
+        spacing: 16px;
+        cross-axis-alignment: center;
+
+        Words {
+            horizontal-stretch: 1;
+            text: Ask.label;
+            font-size: 12.5px;
+        }
+
+        line := LineInput {
+            width: 280px;
+            letters: 12.5px;
+            text <=> Ask.value;
+            accepted => {
+                Ask.done(Ask.value);
+            }
+        }
+    }
+
+    Actions {
+        ok: Ask.ok;
+        letters: 12.5px;
+        done => {
+            Ask.done(Ask.value);
+        }
+    }
+}
+
+component Choice inherits Rectangle {
+    in property <image> icon;
+    in property <string> heading;
+    in property <string> words;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    preferred-width: 0;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: press.has-hover ? Theme.green : Theme.line;
+    border-radius: 10px;
+    opacity: root.enabled ? 1 : 0.45;
+
+    accessible-role: button;
+    accessible-label: root.heading;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    press := Press {
+        width: 100%;
+        height: 100%;
+        corner: 10px;
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding: 15px;
+        spacing: 12px;
+
+        VerticalLayout {
+            padding-top: 2px;
+            alignment: start;
+
+            Icon {
+                source: root.icon;
+                ink: Theme.green;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            alignment: start;
+
+            Words {
+                text: root.heading;
+                font-weight: 700;
+            }
+
+            Small {
+                text: root.words;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component AddWorldSheet inherits Frame {
+    property <bool> ready: Home.version != "";
+
+    init => {
+        self.focus();
+    }
+
+    SheetHead {
+        text: "Add a world";
+    }
+
+    if !root.ready: VerticalLayout {
+        padding-top: 10px;
+
+        Note {
+            text: "Get the Minecraft server first.";
+
+            Btn {
+                text: "Download";
+                small: true;
+                look: Look.primary;
+                key: "get server";
+                clicked => {
+                    Home.get-server();
+                }
+            }
+        }
+    }
+
+    Gap {
+        size: 14px;
+    }
+
+    VerticalLayout {
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 10px;
+
+            Choice {
+                icon: Icons.plus;
+                heading: "New world";
+                words: "A fresh world to explore.";
+                enabled: root.ready;
+                clicked => {
+                    Home.new-world();
+                }
+            }
+
+            Choice {
+                icon: Icons.file;
+                heading: "From a file";
+                words: "A .mcworld file you have.";
+                enabled: root.ready;
+                clicked => {
+                    Home.world-file();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+
+            Choice {
+                icon: Icons.globe;
+                heading: "Download a map";
+                words: "Skyblock, parkour, adventure and more.";
+                enabled: root.ready;
+                clicked => {
+                    Home.map();
+                }
+            }
+
+            Choice {
+                icon: Icons.folder;
+                heading: "My server folder";
+                words: "A Bedrock server you already run.";
+                clicked => {
+                    Home.server-folder();
+                }
+            }
+        }
+    }
+}
+
+export component WorldFormSheet inherits Frame {
+    init => {
+        name.focus();
+    }
+
+    SheetHead {
+        text: WorldForm.heading;
+    }
+
+    Gap {
+        size: 14px;
+    }
+
+    if WorldForm.source != "": VerticalLayout {
+        padding-bottom: 10px;
+        spacing: 10px;
+
+        Copyable {
+            text: WorldForm.source;
+            color: Theme.muted;
+            font-size: 12.5px;
+        }
+
+        Note {
+            kind: "info";
+            text: "The inventory of the single-player host does not come along. This is a limit of the Bedrock server.";
+        }
+    }
+
+    Field {
+        label: "Name";
+
+        name := LineInput {
+            width: 280px;
+            text <=> WorldForm.name;
+            accepted => {
+                WorldForm.submit();
+            }
+        }
+    }
+
+    Field {
+        label: "Server version";
+
+        Select {
+            width: 280px;
+            options: WorldForm.versions;
+            index: WorldForm.version;
+            picked(index) => {
+                WorldForm.version = index;
+            }
+        }
+    }
+
+    Actions {
+        ok: WorldForm.ok;
+        key: "world form";
+        done => {
+            WorldForm.submit();
+        }
+    }
+}
+
+export component FindingsSheet inherits Frame {
+    init => {
+        self.focus();
+    }
+
+    SheetHead {
+        text: "Can friends join?";
+    }
+
+    Gap {
+        size: 14px;
+    }
+
+    Para {
+        text: "What could stop a friend from joining, worst first.";
+    }
+
+    Gap {
+        size: 12px;
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+
+        for finding in Findings.list: Row {
+            Icon {
+                source: finding.ok ? Icons.check : Icons.warn;
+                ink: finding.ok ? Theme.green : Theme.amber;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+
+                Words {
+                    text: finding.title;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+
+                Small {
+                    text: finding.words;
+                    wrap: word-wrap;
+                }
+
+                if finding.fix != "": Small {
+                    text: finding.fix;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+export component SignInSheet inherits Frame {
+    init => {
+        self.focus();
+    }
+
+    SheetHead {
+        text: "Sign in the bot's Xbox account";
+    }
+
+    Gap {
+        size: 14px;
+    }
+
+    VerticalLayout {
+        padding-left: 6px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+            cross-axis-alignment: center;
+
+            Words {
+                text: "1.  Open";
+            }
+
+            Copyable {
+                text: SignIn.uri;
+                font-weight: 700;
+                single-line: true;
+                wrap: no-wrap;
+            }
+
+            Btn {
+                text: "Open";
+                icon: Icons.external;
+                small: true;
+                clicked => {
+                    App.open-url(SignIn.uri);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+            cross-axis-alignment: center;
+
+            Words {
+                text: "2.  Enter this code:";
+            }
+
+            Rectangle {
+                width: code.preferred-width + 22px;
+                height: 32px;
+                border-radius: 6px;
+                background: Theme.log;
+
+                code := Copyable {
+                    x: 10px;
+                    width: self.preferred-width + 2px;
+                    height: 100%;
+                    vertical-alignment: center;
+                    text: SignIn.code;
+                    font-family: Theme.mono;
+                    font-size: 18px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                    single-line: true;
+                    wrap: no-wrap;
+                }
+            }
+
+            Btn {
+                text: "Copy";
+                icon: Icons.copy;
+                small: true;
+                clicked => {
+                    App.copy(SignIn.code);
+                }
+            }
+        }
+
+        Words {
+            text: "3.  Sign in with the bot's Xbox account. Not the one you play with.";
+            wrap: word-wrap;
+        }
+    }
+
+    Gap {
+        size: 14px;
+    }
+
+    if SignIn.error == "": HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        cross-axis-alignment: center;
+
+        Spinner {
+            ink: Theme.muted;
+        }
+
+        Words {
+            text: "Waiting for you to sign in…";
+            color: Theme.muted;
+        }
+    }
+
+    if SignIn.error != "": Para {
+        text: SignIn.error;
+        color: Theme.red;
+    }
+}
+
+export component BotSheet inherits Frame {
+    init => {
+        host.focus();
+    }
+
+    SheetHead {
+        text: "Bot settings: " + BotForm.gamertag;
+    }
+
+    Gap {
+        size: 14px;
+    }
+
+    Field {
+        label: "Host name";
+        note: "Empty: the name the server gives.";
+
+        host := LineInput {
+            width: 280px;
+            text <=> BotForm.host-name;
+            placeholder: "From the server";
+            accepted => {
+                BotForm.save();
+            }
+        }
+    }
+
+    Field {
+        label: "World name";
+        note: "Empty: the name the server gives.";
+
+        LineInput {
+            width: 280px;
+            text <=> BotForm.world-name;
+            placeholder: "From the server";
+            accepted => {
+                BotForm.save();
+            }
+        }
+    }
+
+    Field {
+        label: "Update the friends list every (seconds)";
+
+        NumberInput {
+            text <=> BotForm.every;
+            low: 20;
+        }
+    }
+
+    Field {
+        label: "Accept friend requests by itself";
+
+        Switch {
+            checked: BotForm.accept-friends;
+            label: "Accept friend requests by itself";
+            toggled(on) => {
+                BotForm.accept-friends = on;
+            }
+        }
+    }
+
+    Field {
+        label: "Hide old sessions";
+
+        Switch {
+            checked: BotForm.hide-old;
+            label: "Hide old sessions";
+            toggled(on) => {
+                BotForm.hide-old = on;
+            }
+        }
+    }
+
+    Field {
+        label: "Allow IPv6";
+
+        Switch {
+            checked: BotForm.ipv6;
+            label: "Allow IPv6";
+            toggled(on) => {
+                BotForm.ipv6 = on;
+            }
+        }
+    }
+
+    Actions {
+        ok: "Save";
+        key: "bot settings";
+        done => {
+            BotForm.save();
+        }
+    }
+}

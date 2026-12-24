@@ -1,0 +1,834 @@
+// The two big dialogs: the settings of one mod, and the mod and map browser.
+
+import { Theme, Icons } from "theme.slint";
+import { App, ModSettings, Browser, ResultView, CommandView } from "models.slint";
+import { Words, Small, Para, H2, H3, Copyable, Icon, Spinner, Picture, Btn, IconBtn, Look, Link, Press, Switch, Slide, LineInput, Select, Card, Note, Loading, Empty, Tag, Tip, DoneMark, Field, GroupBody, Gap, Scroller } from "widgets.slint";
+import { SheetHead } from "sheets.slint";
+
+// ---------- the settings of one mod ----------
+
+component PickRow inherits Rectangle {
+    in property <string> name;
+    in property <string> note;
+    in property <bool> usual;
+    in property <bool> on;
+    in property <bool> several; // more than one can be on
+    callback picked();
+
+    vertical-stretch: 0;
+    background: press.has-hover ? Theme.card-2 : transparent;
+
+    accessible-role: checkbox;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => {
+        root.picked();
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 9px;
+        padding-bottom: 9px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: root.several ? 3px : 8px;
+            border-width: root.several && root.on ? 0px : root.on ? 2px : 1px;
+            border-color: root.on ? Theme.green : #858585;
+            background: root.several && root.on ? Theme.green : root.on ? transparent : #3b3b3b;
+
+            if root.on && !root.several: Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.green;
+            }
+
+            if root.on && root.several: Icon {
+                side: 14px;
+                source: Icons.check;
+                ink: Theme.green-ink;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            Words {
+                text: root.name;
+                wrap: word-wrap;
+            }
+
+            if root.note != "": Small {
+                text: root.note;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.usual: Words {
+            text: "default";
+            color: Theme.faint;
+            font-size: 12px;
+        }
+    }
+
+    press := Press {
+        width: 100%;
+        height: 100%;
+        corner: 0px;
+        clicked => {
+            root.picked();
+        }
+    }
+}
+
+component PickFrame inherits Card {
+    in property <string> legend;
+
+    clip: true;
+    vertical-stretch: 0;
+
+    VerticalLayout {
+        padding: 1px;
+
+        Rectangle {
+            height: 43px;
+
+            Words {
+                x: 14px;
+                width: parent.width - 28px;
+                text: root.legend;
+                font-weight: 650;
+                overflow: elide;
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+
+        @children
+    }
+}
+
+component CommandRow inherits HorizontalLayout {
+    in property <CommandView> command;
+
+    padding-top: 5px;
+    padding-bottom: 5px;
+    spacing: 12px;
+    cross-axis-alignment: center;
+
+    Rectangle {
+        width: min(300px, name.preferred-width + 17px);
+        height: 23px;
+        border-radius: 6px;
+        background: Theme.log;
+        clip: true;
+
+        name := Copyable {
+            x: 8px;
+            width: self.preferred-width;
+            height: 100%;
+            vertical-alignment: center;
+            text: root.command.name;
+            font-family: Theme.mono;
+            font-size: 12.5px;
+            single-line: true;
+            wrap: no-wrap;
+        }
+    }
+
+    Small {
+        horizontal-stretch: 1;
+        text: root.command.text;
+        wrap: word-wrap;
+    }
+}
+
+component InsideTheGame inherits Rectangle {
+    property <bool> open;
+
+    vertical-stretch: 0;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 10px;
+
+    VerticalLayout {
+        padding-left: 15px;
+        padding-right: 15px;
+        padding-top: 13px;
+        padding-bottom: 13px;
+
+        H3 {
+            text: "Inside the game";
+        }
+
+        if ModSettings.lead != "": VerticalLayout {
+            padding-top: 6px;
+
+            Para {
+                text: ModSettings.lead;
+                font-size: 12.5px;
+            }
+        }
+
+        if ModSettings.commands.length > 0: VerticalLayout {
+            padding-top: 6px;
+
+            for command in ModSettings.commands: CommandRow {
+                command: command;
+            }
+        }
+
+        if ModSettings.others.length > 0: VerticalLayout {
+            padding-top: 8px;
+
+            Rectangle {
+                height: 18.1px;
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+
+                    Icon {
+                        side: 11px;
+                        source: root.open ? Icons.open : Icons.closed;
+                        ink: Theme.muted;
+                    }
+
+                    Small {
+                        text: "Its other commands (" + ModSettings.others.length + ")";
+                    }
+                }
+
+                Press {
+                    width: 100%;
+                    height: 100%;
+                    corner: 3px;
+                    clicked => {
+                        root.open = !root.open;
+                    }
+                }
+            }
+
+            if root.open: VerticalLayout {
+                for command in ModSettings.others: CommandRow {
+                    command: command;
+                }
+            }
+        }
+
+        if ModSettings.kept != "": VerticalLayout {
+            padding-top: 6px;
+
+            Para {
+                text: ModSettings.kept;
+                font-size: 12.5px;
+            }
+        }
+    }
+}
+
+export component ModSettingsSheet inherits Rectangle {
+    property <length> foot: ModSettings.saves ? 61px : 0px;
+
+    width: min(600px, App.window-width - 48px);
+    height: min(head.preferred-height + inside.preferred-height + root.foot + 2px, App.window-height - 48px);
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line-2;
+    border-radius: 14px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-blur: 32px;
+    drop-shadow-offset-y: 12px;
+
+    init => {
+        quiet.focus();
+    }
+
+    TouchArea { }
+
+    quiet := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        focus-on-tab-navigation: false;
+    }
+
+    head := VerticalLayout {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: self.preferred-height;
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 18px;
+        padding-bottom: 12px;
+
+        SheetHead {
+            text: ModSettings.title;
+        }
+    }
+
+    Scroller {
+        x: 1px;
+        y: head.height + 1px;
+        width: parent.width - 2px;
+        height: parent.height - head.height - root.foot - 2px;
+
+        inside := VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 18px;
+            alignment: start;
+
+            for look in ModSettings.looks: VerticalLayout {
+                padding-bottom: 14px;
+
+                PickFrame {
+                    legend: look.legend;
+
+                    for option in look.options: PickRow {
+                        accessible-role: radio-button;
+                        name: option.name;
+                        note: option.note;
+                        usual: option.usual;
+                        on: option.folder == look.picked;
+                        picked => {
+                            look.picked = option.folder;
+                        }
+                    }
+                }
+            }
+
+            if ModSettings.items.length > 0: VerticalLayout {
+                padding-bottom: 14px;
+
+                for item[index] in ModSettings.items: VerticalLayout {
+                    if item.kind == "words": VerticalLayout {
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+
+                        Copyable {
+                            text: item.text;
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                    }
+
+                    if item.kind == "switch" || item.kind == "slider" || item.kind == "choice": Field {
+                        label: item.text;
+                        last: index == ModSettings.items.length - 1;
+
+                        if item.kind == "switch": Switch {
+                            checked: item.on;
+                            label: item.text;
+                            toggled(on) => {
+                                item.on = on;
+                            }
+                        }
+
+                        if item.kind == "slider": HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+
+                            Slide {
+                                low: item.min;
+                                high: item.max;
+                                step: item.step;
+                                value: item.value;
+                                moved(value) => {
+                                    item.value = value;
+                                }
+                            }
+
+                            Words {
+                                min-width: 34px;
+                                horizontal-alignment: right;
+                                text: round(item.value * 1000) / 1000;
+                                font-weight: 600;
+                            }
+                        }
+
+                        if item.kind == "choice": Select {
+                            width: 280px;
+                            options: item.words;
+                            index: item.index;
+                            picked(index) => {
+                                item.index = index;
+                            }
+                        }
+                    }
+
+                    if item.kind == "choices": VerticalLayout {
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+
+                        PickFrame {
+                            legend: item.text;
+
+                            for option in item.options: PickRow {
+                                name: option.text;
+                                several: true;
+                                on: option.on;
+                                picked => {
+                                    option.on = !option.on;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ModSettings.in-game: InsideTheGame { }
+        }
+    }
+
+    if ModSettings.saves: Rectangle {
+        x: 1px;
+        y: parent.height - self.height - 1px;
+        width: parent.width - 2px;
+        height: root.foot;
+
+        Rectangle {
+            y: 0;
+            height: 1px;
+            background: Theme.line;
+        }
+
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 1px;
+            spacing: 12px;
+            cross-axis-alignment: center;
+
+            Small {
+                horizontal-stretch: 1;
+                text: "Players get it when the world restarts.";
+                overflow: elide;
+            }
+
+            Btn {
+                text: "Cancel";
+                clicked => {
+                    App.close-sheet();
+                }
+            }
+
+            Btn {
+                text: "Save";
+                look: Look.primary;
+                key: "save mod settings";
+                clicked => {
+                    ModSettings.save();
+                }
+            }
+        }
+    }
+}
+
+// ---------- the browser ----------
+
+component KindTab inherits Rectangle {
+    in property <string> kind;
+    in property <string> text;
+    in property <string> tip;
+    property <bool> on: Browser.kind == root.kind;
+
+    min-width: words.preferred-width + 24px;
+    height: 30px;
+    border-radius: 6px;
+    horizontal-stretch: 0;
+    background: root.on ? Theme.card-2 : transparent;
+
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-action-default => {
+        Browser.pick-kind(root.kind);
+    }
+
+    words := Words {
+        text: root.text;
+        color: root.on ? Theme.text : Theme.muted;
+        font-weight: 600;
+    }
+
+    Press {
+        width: 100%;
+        height: 100%;
+        corner: 6px;
+        tip: root.tip;
+        clicked => {
+            Browser.pick-kind(root.kind);
+        }
+    }
+}
+
+component ResultRow inherits Card {
+    in property <ResultView> result;
+
+    vertical-stretch: 0;
+
+    HorizontalLayout {
+        padding: 13px;
+        spacing: 14px;
+        cross-axis-alignment: center;
+
+        Picture {
+            side: 56px;
+            source: root.result.picture;
+            has: root.result.has-picture;
+            ink: Theme.faint;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                cross-axis-alignment: center;
+
+                Words {
+                    text: root.result.name;
+                    font-weight: 650;
+                    overflow: elide;
+                }
+
+                if root.result.tag != "": Tag {
+                    kind: root.result.tag;
+                }
+            }
+
+            Small {
+                text: root.result.line;
+                overflow: elide;
+            }
+
+            VerticalLayout {
+                padding-top: 3px;
+
+                Text {
+                    text: root.result.summary;
+                    color: #c4cbd1;
+                    font-size: 13px;
+                    line-height-factor: 1.07;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-lines: 2;
+                }
+            }
+        }
+
+        if root.result.state == "": Btn {
+            text: "Add";
+            icon: Icons.plus;
+            look: Look.primary;
+            clicked => {
+                Browser.add(root.result.id, root.result.name);
+            }
+        }
+
+        if root.result.state == "waiting" || root.result.state == "running": Btn {
+            text: root.result.state == "waiting" ? "Waiting" : "Adding";
+            working: true;
+        }
+
+        if root.result.state == "done": DoneMark {
+            text: "Added";
+        }
+    }
+}
+
+component KeyForm inherits HorizontalLayout {
+    padding-top: 30px;
+    alignment: center;
+
+    Card {
+        width: 560px;
+
+        VerticalLayout {
+            padding: 21px;
+
+            H3 {
+                text: "Finding mods needs a CurseForge key";
+            }
+
+            Gap {
+                size: 6px;
+            }
+
+            Para {
+                text: "It is free: sign in at console.curseforge.com, make an API key, then paste it here. It stays encrypted on this PC.";
+            }
+
+            Gap {
+                size: 12px;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                LineInput {
+                    horizontal-stretch: 1;
+                    text <=> Browser.key;
+                    placeholder: "Paste the key";
+                    kind: InputType.password;
+                    accepted => {
+                        Browser.save-key();
+                    }
+                }
+
+                Btn {
+                    text: "Save";
+                    look: Look.primary;
+                    key: "save key";
+                    clicked => {
+                        Browser.save-key();
+                    }
+                }
+            }
+
+            Gap {
+                size: 12px;
+            }
+
+            HorizontalLayout {
+                alignment: start;
+
+                Link {
+                    text: "Open console.curseforge.com";
+                    clicked => {
+                        App.open-url("https://console.curseforge.com/");
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component BrowserSheet inherits Rectangle {
+    property <int> visit: Browser.visit;
+
+    width: min(980px, App.window-width - 48px);
+    height: App.window-height - 48px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line-2;
+    border-radius: 14px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-blur: 32px;
+    drop-shadow-offset-y: 12px;
+
+    init => {
+        query.focus();
+    }
+    changed visit => {
+        list.to-start();
+    }
+
+    TouchArea { }
+
+    VerticalLayout {
+        padding: 1px;
+
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 18px;
+            padding-bottom: 4px;
+
+            SheetHead {
+                text: Browser.heading;
+            }
+        }
+
+        Rectangle {
+            height: 65px;
+
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 12px;
+                padding-bottom: 15px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+
+                if !Browser.maps: Rectangle {
+                    min-width: kinds.min-width;
+                    height: 38px;
+                    horizontal-stretch: 0;
+                    border-width: 1px;
+                    border-color: Theme.line-2;
+                    border-radius: 8px;
+                    background: Theme.input;
+
+                    kinds := HorizontalLayout {
+                        padding: 4px;
+                        spacing: 2px;
+
+                        KindTab {
+                            kind: "mod";
+                            text: "Mods";
+                            tip: "Change the game itself: blocks, items, mobs and rules.";
+                        }
+
+                        KindTab {
+                            kind: "texture";
+                            text: "Textures";
+                            tip: "Change only how things look.";
+                        }
+
+                        KindTab {
+                            kind: "shader";
+                            text: "Shaders";
+                            tip: "Change only the light, sky, fog and water.";
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 38px;
+                    border-width: 1px;
+                    border-color: query.has-focus ? Theme.blue : Theme.line-2;
+                    border-radius: 8px;
+                    background: Theme.input;
+
+                    HorizontalLayout {
+                        padding-left: 13px;
+                        padding-right: 13px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Icon {
+                            source: Icons.search;
+                            ink: Theme.muted;
+                        }
+
+                        query := LineInput {
+                            horizontal-stretch: 1;
+                            bare: true;
+                            text <=> Browser.query;
+                            placeholder: Browser.maps ? "Search maps" : "Search";
+                            edited => {
+                                Browser.typed();
+                            }
+                        }
+                    }
+                }
+
+                Select {
+                    least: 0px;
+                    options: ["Popular", "Most downloaded", "Recently updated", "Newest"];
+                    index: Browser.sort;
+                    tip: "Sort";
+                    picked(index) => {
+                        Browser.pick-sort(index);
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+
+        list := Scroller {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                spacing: 10px;
+                alignment: start;
+
+                if !Browser.configured: KeyForm { }
+
+                if Browser.configured && Browser.results.length == 0 && Browser.loading: Loading { }
+
+                if Browser.configured && Browser.results.length == 0 && !Browser.loading && Browser.error == "": Empty {
+                    icon: Icons.search;
+                    text: Browser.nothing;
+                }
+
+                for result in Browser.results: ResultRow {
+                    result: result;
+                }
+
+                if Browser.configured && Browser.error != "" && (Browser.results.length > 0 || !Browser.loading): Note {
+                    kind: "error";
+                    text: Browser.error;
+                }
+
+                if Browser.results.length > 0 && Browser.loading: HorizontalLayout {
+                    padding-top: 6px;
+                    padding-bottom: 10px;
+                    alignment: center;
+
+                    Spinner { }
+                }
+
+                if Browser.results.length > 0 && !Browser.loading && Browser.more: HorizontalLayout {
+                    padding-top: 6px;
+                    padding-bottom: 10px;
+                    alignment: center;
+
+                    Btn {
+                        text: "Show more";
+                        clicked => {
+                            Browser.show-more();
+                        }
+                    }
+                }
+            }
+        }
+
+        if !Browser.maps: Rectangle {
+            height: 61px;
+
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.line;
+            }
+
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 1px;
+                spacing: 12px;
+                alignment: end;
+                cross-axis-alignment: center;
+
+                Words {
+                    text: "Have the file already?";
+                    color: Theme.muted;
+                }
+
+                Btn {
+                    text: "Choose a file…";
+                    icon: Icons.file;
+                    clicked => {
+                        Browser.file();
+                    }
+                }
+            }
+        }
+    }
+}

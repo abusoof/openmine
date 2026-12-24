@@ -7,6 +7,14 @@ use crate::server::properties::Properties;
 
 const ROLES: [&str; 3] = ["visitor", "member", "operator"];
 const WAIT: &str = "Wait until it has started or stopped.";
+/// Settings named `experiment:<key>` are Minecraft experiments in level.dat, not in server.properties.
+const EXPERIMENT: &str = "experiment:";
+/// The experiments the world settings offer: level.dat key, label and note.
+const EXPERIMENTS: [(&str, &str, &str); 1] = [(
+    "offhand_parity",
+    "Any item in the left hand",
+    "Minecraft's Off-hand Parity experiment: hold, place and use any block or item in the left hand, as in Java.",
+)];
 use crate::server::settings::{Kind, check_value, known, section_of, settings_of};
 
 fn kind_json(kind: Kind) -> Vec<(&'static str, Json)> {
@@ -62,7 +70,7 @@ impl Inner {
 
     pub(super) fn settings(&self, id: &str) -> Result<Reply> {
         let (_, props) = self.properties_of(id)?;
-        let settings = settings_of(&props)
+        let mut settings: Vec<Json> = settings_of(&props)
             .iter()
             .map(|setting| {
                 let mut fields = vec![("key", s(&setting.key)), ("value", s(&setting.value)), ("section", s(section_of(setting).word()))];
@@ -82,8 +90,44 @@ impl Inner {
                 obj(fields)
             })
             .collect();
+        // A world that never started has no level.dat yet: its experiments read as off.
+        let level = self.level_dir(id).ok();
+        let dat = self.read_level(id).ok().map(|(_, dat)| dat);
+        for (key, label, note) in EXPERIMENTS {
+            let waiting = level.as_deref().and_then(|l| crate::server::packs::experiment_waiting(l, key));
+            let on = waiting.unwrap_or_else(|| dat.as_ref().is_some_and(|d| crate::server::nbt::experiment(d, key)));
+            settings.push(obj(vec![
+                ("key", s(format!("{EXPERIMENT}{key}"))),
+                ("value", s(on.to_string())),
+                ("section", s("game")),
+                ("label", s(label)),
+                ("note", s(note)),
+                ("kind", s("bool")),
+                ("live", Json::Bool(false)),
+            ]));
+        }
         let pending = self.pending_of(id).iter().map(s).collect();
         Ok(Reply::done("Settings").with(obj(vec![("settings", Json::Arr(settings)), ("pending", Json::Arr(pending))])))
+    }
+
+    /// Turns a Minecraft experiment on or off in level.dat, after a backup. A running server
+    /// writes its own level.dat as it stops, so then the change waits for its next start.
+    /// Whether it waits.
+    pub(super) fn set_experiment(&self, id: &str, runner: &WorldRunner, key: &str, on: bool) -> Result<bool> {
+        let level = self.level_dir(id)?;
+        let (_, dat) = self.read_level(id).map_err(|_| Error::Invalid("Start the world once first: it has no level.dat yet.".into()))?;
+        let now = crate::server::packs::experiment_waiting(&level, key).unwrap_or_else(|| crate::server::nbt::experiment(&dat, key));
+        if now == on {
+            return Ok(false);
+        }
+        self.fresh_backup(id, runner)?;
+        crate::server::packs::experiment_at_start(&level, key, on)?;
+        if is_stopped(&runner.state()) {
+            crate::server::packs::finish_at_start(&level)?;
+            return Ok(false);
+        }
+        crate::log::line(LOG, &format!("Experiment {key} of world {id} turns {} at its next start.", if on { "on" } else { "off" }));
+        Ok(true)
     }
 
     /// The world, other than `id`, that uses this port.
@@ -96,9 +140,23 @@ impl Inner {
         if changes.is_empty() {
             return Err(Error::Invalid("Nothing to save.".into()));
         }
+        let (experiments, changes): (Vec<_>, Vec<_>) = changes.iter().cloned().partition(|(k, _): &(String, String)| k.starts_with(EXPERIMENT));
+        let mut waiting = Vec::new();
+        for (key, value) in &experiments {
+            let name = &key[EXPERIMENT.len()..];
+            let Some((_, label, _)) = EXPERIMENTS.iter().find(|(k, _, _)| *k == name) else {
+                return Err(Error::Invalid(format!("{name} is not an experiment this app can change.")));
+            };
+            if self.set_experiment(id, runner, name, value.trim() == "true")? {
+                waiting.push((*label).to_string());
+            }
+        }
+        if changes.is_empty() {
+            return Ok(self.saved_until_restart(id, waiting));
+        }
         let refuse = |why: String| Error::Invalid(format!("{} Nothing was saved.", why.trim_end_matches(" Nothing was saved.")));
         let mut checked = Vec::new();
-        for (key, value) in changes {
+        for (key, value) in &changes {
             if key.is_empty() || key.contains(['=', '#', '\r', '\n', ' ']) {
                 return Err(refuse(format!("\"{key}\" is not a setting name.")));
             }
@@ -128,7 +186,6 @@ impl Inner {
             runner.update(world);
         }
         let running = matches!(runner.state(), WorldState::Running { .. });
-        let mut waiting = Vec::new();
         for (key, value) in &changed {
             let live = known(key).is_some_and(|k| k.live);
             if live && running && runner.send_command(&format!("changesetting {key} {value}")).is_ok() {
@@ -142,7 +199,7 @@ impl Inner {
     }
 
     /// "Saved.", or, when `waiting` is not empty, notes those keys for the world's next start.
-    fn saved_until_restart(&self, id: &str, waiting: Vec<String>) -> Reply {
+    pub(super) fn saved_until_restart(&self, id: &str, waiting: Vec<String>) -> Reply {
         if waiting.is_empty() {
             return Reply::done("Saved.");
         }
@@ -185,7 +242,7 @@ impl Inner {
         Ok(wdir.join("worlds").join(level).join("level.dat"))
     }
 
-    fn read_level(&self, id: &str) -> Result<(PathBuf, LevelDat)> {
+    pub(super) fn read_level(&self, id: &str) -> Result<(PathBuf, LevelDat)> {
         let path = self.level_dat_path(id)?;
         let bytes = std::fs::read(&path).map_err(|e| Error::io("reading level.dat", &e))?;
         Ok((path, read_level_dat(&bytes)?))

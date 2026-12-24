@@ -55,8 +55,7 @@ impl Inner {
                         Ok(crate::server::content::Class::BehaviorData) => ("mod", String::new()),
                         Ok(crate::server::content::Class::BehaviorScript { beta: false }) => ("script", String::new()),
                         Ok(crate::server::content::Class::BehaviorScript { beta: true }) => ("script-beta", String::new()),
-                        Ok(crate::server::content::Class::Resource) => ("texture", String::new()),
-                        Ok(crate::server::content::Class::ResourceVibrant) => ("vibrant", String::new()),
+                        Ok(crate::server::content::Class::Resource(sort)) => (sort.word(), String::new()),
                         Err(refusal) => ("refused", refusal.words(&pack.name)),
                     };
                     fields.push(("class".into(), s(class)));
@@ -126,12 +125,16 @@ impl Inner {
                 crate::log::line(LOG, &format!("Could not add {} to the new world: {e}", pack.name));
             }
         }
+        if let Err(e) = super::mods::restack(level) {
+            crate::log::line(LOG, &format!("Could not order the packs of the new world: {e}"));
+        }
     }
 
     pub(super) fn packs_of(&self, id: &str) -> Result<Reply> {
         let level = self.level_dir(id)?;
         let packs = world_packs(&level);
-        let beta = self.level_dat_path(id).ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| crate::server::nbt::read_level_dat(&b).ok()).is_some_and(|d| crate::server::nbt::beta_apis(&d));
+        let beta = packs_fs::beta_waiting(&level)
+            || self.level_dat_path(id).ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| crate::server::nbt::read_level_dat(&b).ok()).is_some_and(|d| crate::server::nbt::beta_apis(&d));
         let problems = packs_fs::problems(&packs, beta);
         let items = packs
             .iter()

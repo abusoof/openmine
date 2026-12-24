@@ -13,6 +13,7 @@ use crate::log;
 use crate::net::{Connector, Http, Socket};
 use crate::win::crypto::random;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::Arc;
 use std::thread;
@@ -64,6 +65,7 @@ struct Tools {
 #[derive(Clone)]
 pub struct BotHandle {
     inbox: Sender<Message>,
+    online: Arc<AtomicBool>,
 }
 
 impl BotHandle {
@@ -74,6 +76,11 @@ impl BotHandle {
 
     pub fn change_settings(&self, settings: BotSettings) {
         let _ = self.inbox.send(Message::Event(Event::Settings(settings)));
+    }
+
+    /// Whether the world stands in the friends list now.
+    pub fn is_online(&self) -> bool {
+        self.online.load(Ordering::Relaxed)
     }
 }
 
@@ -87,6 +94,8 @@ pub struct Bot {
     wanted: Option<u64>,
     xuid: String,
     relayed: Option<Relayed>,
+    /// Whether the world stands in the friends list now, for the handles.
+    online: Arc<AtomicBool>,
 }
 
 /// Told the gamertag and xuid of each player the bot relayed to the server.
@@ -96,7 +105,7 @@ impl Bot {
     pub fn new(auth: Arc<Auth>, server: SocketAddr, settings: BotSettings, http: Arc<dyn Http>, connector: Arc<dyn Connector>) -> Bot {
         let (inbox, messages) = channel();
         let tools = Tools { auth, http, connector, server, inbox };
-        Bot { tools, messages, settings, link: None, wanted: None, xuid: String::new(), relayed: None }
+        Bot { tools, messages, settings, link: None, wanted: None, xuid: String::new(), relayed: None, online: Arc::default() }
     }
 
     /// Calls `relayed` for each player the bot relays.
@@ -105,7 +114,7 @@ impl Bot {
     }
 
     pub fn handle(&self) -> BotHandle {
-        BotHandle { inbox: self.tools.inbox.clone() }
+        BotHandle { inbox: self.tools.inbox.clone(), online: self.online.clone() }
     }
 
     /// Runs until `stop`, or until the account must sign in again.
@@ -128,6 +137,7 @@ impl Bot {
         let mut event = Event::Start;
         loop {
             let mut actions = core.on(Instant::now(), event);
+            self.online.store(core.is_online(), Ordering::Relaxed);
             if let Some(Action::Finish(finish)) = actions.pop_if(|a| matches!(a, Action::Finish(_))) {
                 self.end(actions);
                 return Ok(finish);

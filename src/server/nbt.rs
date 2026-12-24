@@ -273,16 +273,17 @@ pub fn default_role(dat: &LevelDat) -> Option<i32> {
     })
 }
 
-/// Whether the Beta APIs experiment (`experiments.gametest`) is on.
-pub fn beta_apis(dat: &LevelDat) -> bool {
+/// Whether experiment `key` of `experiments` is on, like `gametest` (Beta APIs) or
+/// `offhand_parity` (Off-hand Parity).
+pub fn experiment(dat: &LevelDat, key: &str) -> bool {
     dat.root.iter().any(|(name, tag)| match tag {
-        Tag::Compound(items) if name == "experiments" => items.iter().any(|(n, t)| n == "gametest" && matches!(t, Tag::Byte(1))),
+        Tag::Compound(items) if name == "experiments" => items.iter().any(|(n, t)| n == key && matches!(t, Tag::Byte(1))),
         _ => false,
     })
 }
 
-/// Turns the Beta APIs experiment on.
-pub fn set_beta_apis(dat: &mut LevelDat) {
+/// Turns experiment `key` on or off. A world that used one stays marked, as Minecraft marks it.
+pub fn set_experiment(dat: &mut LevelDat, key: &str, on: bool) {
     let at = match dat.root.iter().position(|(name, tag)| name == "experiments" && matches!(tag, Tag::Compound(_))) {
         Some(at) => at,
         None => {
@@ -291,11 +292,25 @@ pub fn set_beta_apis(dat: &mut LevelDat) {
         }
     };
     if let Tag::Compound(items) = &mut dat.root[at].1 {
-        for key in ["gametest", "experiments_ever_used", "saved_with_toggled_experiments"] {
-            items.retain(|(n, _)| n != key);
-            items.push((key.into(), Tag::Byte(1)));
+        items.retain(|(n, _)| n != key);
+        items.push((key.into(), Tag::Byte(i8::from(on))));
+        if on {
+            for mark in ["experiments_ever_used", "saved_with_toggled_experiments"] {
+                items.retain(|(n, _)| n != mark);
+                items.push((mark.into(), Tag::Byte(1)));
+            }
         }
     }
+}
+
+/// Whether the Beta APIs experiment (`experiments.gametest`) is on.
+pub fn beta_apis(dat: &LevelDat) -> bool {
+    experiment(dat, "gametest")
+}
+
+/// Turns the Beta APIs experiment on.
+pub fn set_beta_apis(dat: &mut LevelDat) {
+    set_experiment(dat, "gametest", true);
 }
 
 pub fn set_default_role(dat: &mut LevelDat, level: i32) {

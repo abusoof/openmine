@@ -1,9 +1,17 @@
 //! World backups: `save hold`, `save query`, copy each file to its listed length, `save resume`.
-//! A backup is a plain folder: `<backups>\<world id>\YYYY-MM-DD_HHMM\`.
+//! A backup is a plain folder: `<backups>\<world id>\YYYY-MM-DD_HHMM\`. Only the packs in it are
+//! one zip each, which backups share while a pack stays the same: a world can hold over ten
+//! thousand small pack files, and Windows takes a millisecond or two to make each one, a hard link
+//! too (measured 2026-12-24: 13,000 files, 25 to 30 seconds for every mod added or removed).
 
 use crate::app::config::WorldConfig;
 use crate::error::{Error, Result};
+use crate::server::layout::{hard_link_or_copy, read_dir};
 use crate::server::output::Line;
+use crate::server::packs::link_dir;
+use crate::server::seen::{listed, mark};
+use crate::zip::{Entry, Zip, files_under, read_whole, write_with, written_size};
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -185,36 +193,173 @@ pub fn backup_offline(world_dir: &Path, level: &str, target: &Path) -> Result<()
     if !level_dir.is_dir() {
         return Err(Error::Invalid(format!("The world folder {} does not exist yet. Start the world once first.", level_dir.display())));
     }
-    make(world_dir, target, |staging| copy_dir(&level_dir, &staging.join("worlds").join(level)))
+    let earlier = saved_levels(target.parent().unwrap_or(target));
+    make(world_dir, target, |staging| {
+        let staged = staging.join("worlds").join(level);
+        std::fs::create_dir_all(&staged).map_err(|e| Error::io("creating a backup folder", &e))?;
+        for entry in read_dir(&level_dir)? {
+            let (path, to) = (entry.path(), staged.join(entry.file_name()));
+            match path.is_dir() {
+                true if holds_packs(&entry.file_name()) => keep_packs(&path, &to, &earlier)?,
+                true => copy_dir(&path, &to)?,
+                false => copy_file(&path, &to)?,
+            }
+        }
+        Ok(())
+    })
 }
 
-/// The files of a world's level folder that are not world data but go with it: its packs,
-/// their lists and the record of the mods added to it.
-pub const PACK_FILES: [&str; 5] = ["behavior_packs", "resource_packs", "world_behavior_packs.json", "world_resource_packs.json", "oc24_mods.json"];
+/// The end of the name of a pack that a backup keeps as one file: `<folder>.<mark>.oc24.zip`.
+const PACKED: &str = ".oc24.zip";
 
-/// Copies a world's packs and mod records next to a backup's copy of its level files. A running
-/// world's backup copies only what the server lists, which leaves these out.
-pub fn copy_world_packs(live_level: &Path, staged_level: &Path) -> Result<()> {
-    for name in PACK_FILES {
-        let from = live_level.join(name);
-        if from.is_dir() {
-            copy_dir(&from, &staged_level.join(name))?;
-        } else if from.is_file() {
-            std::fs::create_dir_all(staged_level).map_err(|e| Error::io("creating a backup folder", &e))?;
-            std::fs::copy(&from, staged_level.join(name)).map_err(|e| Error::io("copying a world file", &e))?;
+/// Whether this folder of a level holds its packs.
+fn holds_packs(name: &OsStr) -> bool {
+    ["behavior_packs", "resource_packs"].iter().any(|folder| name.eq_ignore_ascii_case(folder))
+}
+
+/// The folder and the mark ([`mark`]) in the name of a pack that a backup keeps as one file.
+fn packed(name: &str) -> Option<(&str, &str)> {
+    let (folder, mark) = name.strip_suffix(PACKED)?.rsplit_once('.')?;
+    (!folder.is_empty() && !folder.contains('/') && mark.len() == 16 && mark.bytes().all(|b| b.is_ascii_hexdigit())).then_some((folder, mark))
+}
+
+/// Puts the packs of a level's folder `from` into a backup, each as one file. A pack that is as it
+/// was in one of the `earlier` backups shares the file it has there.
+fn keep_packs(from: &Path, to: &Path, earlier: &[PathBuf]) -> Result<()> {
+    std::fs::create_dir_all(to).map_err(|e| Error::io("creating a backup folder", &e))?;
+    let kind = from.file_name().unwrap_or_default();
+    for entry in read_dir(from)? {
+        let (path, folder) = (entry.path(), entry.file_name());
+        if !path.is_dir() {
+            copy_file(&path, &to.join(&folder))?;
+            continue;
+        }
+        let files = listed(&path)?;
+        let name = format!("{}.{}{PACKED}", folder.to_string_lossy(), mark(&files));
+        let size = written_size(files.iter().map(|file| (file.name.as_str(), file.size)));
+        let target = to.join(&name);
+        // One that was cut off must not go from backup to backup. Its size tells, without opening it.
+        let whole = |file: &PathBuf| std::fs::metadata(file).is_ok_and(|about| about.is_file() && about.len() == size);
+        let known = earlier.iter().map(|level| level.join(kind).join(&name)).find(whole);
+        if known.is_some_and(|file| hard_link_or_copy(&file, &target).is_ok()) {
+            continue;
+        }
+        let files: Vec<(String, PathBuf)> = files.into_iter().map(|file| (file.name, file.path)).collect();
+        if crate::zip::write(&target, &files).is_err() {
+            // More than one zip can hold: then as a folder.
+            let _ = std::fs::remove_file(&target);
+            copy_dir(&path, &to.join(&folder))?;
         }
     }
     Ok(())
 }
 
+/// The level folders in the finished backups in `dir`, newest first.
+fn saved_levels(dir: &Path) -> Vec<PathBuf> {
+    let levels = |name: String| std::fs::read_dir(dir.join(name).join("worlds")).into_iter().flatten().flatten().map(|e| e.path());
+    stamps(dir).into_iter().flat_map(levels).filter(|path| path.is_dir()).collect()
+}
+
+/// Copies a backup's level folder to `to`, every pack as a folder again. A pack that `live`, the
+/// level folder of the world now, still has as it was comes from there: links are faster to make.
+pub fn copy_saved_level(saved: &Path, to: &Path, live: Option<&Path>) -> Result<()> {
+    std::fs::create_dir_all(to).map_err(|e| Error::io("creating the world folder", &e))?;
+    for entry in read_dir(saved)? {
+        let (path, name) = (entry.path(), entry.file_name());
+        let target = to.join(&name);
+        if !path.is_dir() {
+            copy_file(&path, &target)?;
+            continue;
+        }
+        if !holds_packs(&name) {
+            copy_dir(&path, &target)?;
+            continue;
+        }
+        std::fs::create_dir_all(&target).map_err(|e| Error::io("creating a pack folder", &e))?;
+        for pack in read_dir(&path)? {
+            let (path, file) = (pack.path(), pack.file_name());
+            if path.is_dir() {
+                copy_dir(&path, &target.join(&file))?;
+            } else if let Some((folder, was)) = packed(&file.to_string_lossy()) {
+                let now = live.map(|level| level.join(&name).join(folder)).filter(|now| listed(now).is_ok_and(|files| mark(&files) == was));
+                match now {
+                    Some(now) => link_dir(&now, &target.join(folder))?,
+                    None => Zip::open(&path)?.extract(&target.join(folder), "")?,
+                }
+            } else {
+                copy_file(&path, &target.join(&file))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes a backup's level folder as a `.mcworld` file, every pack as a folder again.
+pub fn export_saved_level(saved: &Path, to: &Path) -> Result<()> {
+    enum Bytes {
+        Disk(PathBuf),
+        Zip(usize, Entry),
+    }
+    let mut zips = Vec::new();
+    let mut files = Vec::new();
+    for (name, path) in files_under(saved, "")? {
+        let folder = name.split_once('/').filter(|(kind, _)| holds_packs(OsStr::new(kind))).and_then(|(kind, file)| Some(format!("{kind}/{}", packed(file)?.0)));
+        let Some(folder) = folder else {
+            files.push((name, Bytes::Disk(path)));
+            continue;
+        };
+        let zip = Zip::open(&path)?;
+        files.extend(zip.entries.iter().filter(|e| !e.is_dir()).map(|e| (format!("{folder}/{}", e.name), Bytes::Zip(zips.len(), e.clone()))));
+        zips.push(zip);
+    }
+    write_with(to, &files, |bytes| match bytes {
+        Bytes::Disk(path) => read_whole(path),
+        Bytes::Zip(at, entry) => zips[*at].read(entry),
+    })
+}
+
+/// The files of a world's level folder that are not world data but go with it: its packs,
+/// their lists, the record of the mods added to it, and what people picked for them.
+pub const PACK_FILES: [&str; 8] = [
+    "behavior_packs",
+    "resource_packs",
+    "world_behavior_packs.json",
+    "world_resource_packs.json",
+    "world_behavior_pack_settings.json",
+    "oc24_mods.json",
+    "oc24_order.json",
+    "oc24_subpacks.json",
+];
+
+/// Copies a world's packs and mod records next to a backup's copy of its level files. A running
+/// world's backup copies only what the server lists, which leaves these out. `backups`: the folder
+/// with the world's other backups.
+pub fn copy_world_packs(live_level: &Path, staged_level: &Path, backups: &Path) -> Result<()> {
+    let earlier = saved_levels(backups);
+    for name in PACK_FILES {
+        let from = live_level.join(name);
+        if from.is_dir() {
+            keep_packs(&from, &staged_level.join(name), &earlier)?;
+        } else if from.is_file() {
+            std::fs::create_dir_all(staged_level).map_err(|e| Error::io("creating a backup folder", &e))?;
+            copy_file(&from, &staged_level.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    std::fs::copy(from, to).map(drop).map_err(|e| Error::io("copying a world file", &e))
+}
+
 pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).map_err(|e| Error::io("creating a backup folder", &e))?;
-    for entry in crate::server::layout::read_dir(from)? {
+    for entry in read_dir(from)? {
         let path = entry.path();
         if path.is_dir() {
             copy_dir(&path, &to.join(entry.file_name()))?;
         } else {
-            std::fs::copy(&path, to.join(entry.file_name())).map_err(|e| Error::io("copying a world file", &e))?;
+            copy_file(&path, &to.join(entry.file_name()))?;
         }
     }
     Ok(())
@@ -245,17 +390,17 @@ fn size_of(path: &Path) -> u64 {
     }
 }
 
+/// The names of the finished backups in `dir`, newest first.
+fn stamps(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut names: Vec<String> = entries.map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| is_stamp(n)).collect();
+    names.sort_by(|a, b| b.cmp(a));
+    names
+}
+
 /// The finished backups in `dir`, newest first.
 pub fn list(dir: &Path) -> Vec<BackupInfo> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut found: Vec<BackupInfo> = entries
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| is_stamp(n))
-        .map(|name| BackupInfo { bytes: size_of(&dir.join(&name)), name })
-        .collect();
-    found.sort_by(|a, b| b.name.cmp(&a.name));
-    found
+    stamps(dir).into_iter().map(|name| BackupInfo { bytes: size_of(&dir.join(&name)), name }).collect()
 }
 
 /// Whether `name` is a finished backup's folder name.
@@ -293,7 +438,7 @@ pub fn restore_into(backup: &Path, world_dir: &Path, level: &str, before_swap: i
     let (live, staged, old) = (inside(&worlds, level)?, worlds.join(format!("{level}.restoring")), worlds.join(format!("{level}.old")));
     let _ = std::fs::remove_dir_all(&staged);
     let mut settings = Vec::new();
-    let prepared = copy_dir(&source, &staged).and_then(|()| {
+    let prepared = copy_saved_level(&source, &staged, Some(&live)).and_then(|()| {
         for name in SETTINGS {
             if let Ok(text) = std::fs::read(backup.join(name)) {
                 settings.push((name, text));
@@ -335,8 +480,7 @@ pub fn restore_into(backup: &Path, world_dir: &Path, level: &str, before_swap: i
 
 /// The name of the newest finished backup in `dir`, like `2026-12-15_0400`.
 pub fn newest(dir: &Path) -> Option<String> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| is_stamp(n)).max()
+    stamps(dir).into_iter().next()
 }
 
 /// Keeps the newest `keep` backups and removes unfinished ones. Other folders are left alone.
@@ -353,7 +497,11 @@ pub fn prune(dir: &Path, keep: u32) -> Result<()> {
     stamps.sort();
     let extra = stamps.len().saturating_sub(keep.max(1) as usize);
     for name in &stamps[..extra] {
-        std::fs::remove_dir_all(dir.join(name)).map_err(|e| Error::io("removing an old backup", &e))?;
+        // Out of the list at once: one with thousands of files takes seconds to go. What a cut-off
+        // removal leaves counts as unfinished, and goes the next time.
+        let (old, going) = (dir.join(name), dir.join(format!("{name}.tmp")));
+        let going = if std::fs::rename(&old, &going).is_ok() { going } else { old };
+        std::fs::remove_dir_all(going).map_err(|e| Error::io("removing an old backup", &e))?;
     }
     Ok(())
 }

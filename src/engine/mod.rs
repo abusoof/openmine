@@ -1,6 +1,7 @@
 //! The engine: every world and every account's bot, run and watched with no human.
 
 pub mod api;
+mod chat;
 pub mod helper;
 mod worlds;
 mod settings;
@@ -26,6 +27,7 @@ use crate::server::layout::{link_world, version_dir, world_dir};
 use crate::server::names::{check_world_name, level_name};
 use crate::server::properties::new_world_properties;
 use crate::server::runner::{Input, Program, WorldEvent, WorldRunner, WorldState};
+use crate::server::ticks::{News, SLOW_TPS, processor_is_stuck};
 use crate::server::tunnel::{PLAYIT_SERVICE, parse_tunnel, resolve_v4};
 use crate::win::service::{ServiceState, service_state};
 pub use api::{Reply, Request, WorldAction};
@@ -50,6 +52,10 @@ const LOGIN_LIMIT: Duration = Duration::from_secs(16 * 60);
 pub trait RunningBot: Send + Sync {
     fn stop(&self);
     fn change_settings(&self, settings: BotSettings);
+    /// Whether its world stands in the friends list now.
+    fn is_online(&self) -> bool {
+        true
+    }
 }
 
 /// Starts bots. Tests replace Xbox with a notebook.
@@ -65,6 +71,9 @@ impl RunningBot for BotHandle {
     }
     fn change_settings(&self, settings: BotSettings) {
         BotHandle::change_settings(self, settings);
+    }
+    fn is_online(&self) -> bool {
+        BotHandle::is_online(self)
     }
 }
 
@@ -153,6 +162,11 @@ struct Inner {
     exit: AtomicBool,
     /// Worlds busy with a long job (restore, clone, delete, back up): world id -> what it does.
     long: Mutex<HashMap<String, String>>,
+    /// The last backup made for a change of mods, until the world starts: world id -> its folder
+    /// and when it was made.
+    mods_backup: Mutex<HashMap<String, (PathBuf, Instant)>>,
+    /// Worlds that have run slowly for over a minute: world id -> what to do about it.
+    slow: Mutex<HashMap<String, String>>,
     /// Memory and processor use of each world's server, the last hour.
     metrics: Mutex<HashMap<String, worlds::Metrics>>,
     /// Settings changed while the world ran, which BDS reads only at its next start: world id -> keys.
@@ -164,6 +178,14 @@ struct Inner {
     joins: Mutex<crate::server::players::Joins>,
     /// Each account's sign-in for finding players by gamertag, kept so tokens are reused.
     finders: Mutex<HashMap<String, Arc<Auth>>>,
+    /// The xuid of each player who joined since the engine started, by gamertag.
+    xuids: Mutex<HashMap<String, String>>,
+    /// Takes the gamertag and xuid of each player who joins, to get their picture.
+    joined: Mutex<Sender<(String, String)>>,
+    /// Running worlds whose chat script runs.
+    chatting: Mutex<HashSet<String>>,
+    /// Held while a chat file changes.
+    chat_file: Mutex<()>,
 }
 
 pub struct Engine {
@@ -225,10 +247,16 @@ fn is_active(state: &WorldState) -> bool {
     matches!(state, WorldState::Starting | WorldState::Running { .. })
 }
 
+/// No server runs the world: what waits for its next start can be done now.
+fn is_stopped(state: &WorldState) -> bool {
+    matches!(state, WorldState::Stopped | WorldState::Failed(_))
+}
+
 impl Engine {
     /// The real engine: loads `config.json` and starts the worlds marked to run.
     pub fn start(home: PathBuf, http: Arc<dyn Http>, connector: Arc<dyn Connector>) -> Result<Engine> {
         let probes = Probes::real(http.clone(), connector);
+        crate::server::seen::keep_in(home.join("cache").join("packs.json"));
         Engine::start_with(home, http, probes)
     }
 
@@ -248,6 +276,7 @@ impl Engine {
         if standby {
             crate::log::line(LOG, "This PC can use Modern Standby (S0). A short power cut with the screen off can freeze the server.");
         }
+        let (joined, joins) = channel();
         let inner = Arc::new(Inner {
             home,
             http,
@@ -265,11 +294,17 @@ impl Engine {
             bot_numbers: AtomicU64::new(0),
             exit: AtomicBool::new(false),
             long: Mutex::new(HashMap::new()),
+            mods_backup: Mutex::new(HashMap::new()),
+            slow: Mutex::new(HashMap::new()),
             metrics: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             noted_rules: Mutex::new(HashMap::new()),
             joins: Mutex::new(crate::server::players::Joins::default()),
             finders: Mutex::new(HashMap::new()),
+            xuids: Mutex::new(HashMap::new()),
+            joined: Mutex::new(joined),
+            chatting: Mutex::new(HashSet::new()),
+            chat_file: Mutex::new(()),
         });
         let left = (inner.probes.running_servers)().unwrap_or_else(|e| {
             crate::log::line(LOG, &format!("Could not look for servers left running: {e}"));
@@ -299,11 +334,15 @@ impl Engine {
         let looping = inner.clone();
         let thread = std::thread::spawn(move || looping.run(&rx));
         worlds::start_sampling(Arc::downgrade(&inner));
+        players::start_pictures(Arc::downgrade(&inner), joins);
         Ok(Engine { inner, thread: Mutex::new(Some(thread)) })
     }
 
     pub fn handle(&self, request: Request) -> Reply {
-        Inner::handle(&self.inner, request).unwrap_or_else(Reply::from)
+        let reply = Inner::handle(&self.inner, request).unwrap_or_else(Reply::from);
+        // What it read inside the packs, for the next time.
+        crate::server::seen::save();
+        reply
     }
 
     /// Answers one line from the pipe. `log` with `follow` keeps sending new log lines until the
@@ -436,8 +475,16 @@ impl Inner {
     }
 
     fn on_world(&self, event: WorldEvent) {
+        if let WorldEvent::Player { world, joined, name, xuid } = &event {
+            self.chat_player(world, *joined, name, xuid);
+        }
+        if let WorldEvent::Chat(world, heard) = &event {
+            self.chat_heard(world, heard);
+        }
         if let WorldEvent::Player { world, joined: true, name, xuid } = &event {
             lock(&self.joins).connected(world, xuid);
+            lock(&self.xuids).insert(name.clone(), xuid.clone());
+            let _ = lock(&self.joined).send((name.clone(), xuid.clone()));
             let when = (self.probes.now)().minute();
             if let Err(e) = crate::server::players::note_seen(&world_dir(&self.home, world), name, xuid, &when) {
                 crate::log::line(LOG, &format!("players-seen.json could not be written: {e}"));
@@ -446,10 +493,24 @@ impl Inner {
         if let WorldEvent::State(id, WorldState::Starting) = &event {
             // BDS reads server.properties as it starts.
             lock(&self.pending).remove(id);
+            // The mods in the world now run in it: the next change of them needs its own backup.
+            lock(&self.mods_backup).remove(id);
         }
         if let WorldEvent::State(id, WorldState::Starting | WorldState::Stopped) = &event {
             // Stopping saved the rules; a start reads them from the file.
             lock(&self.noted_rules).remove(id);
+        }
+        if let WorldEvent::State(id, state) = &event
+            && !matches!(state, WorldState::Running { .. })
+        {
+            lock(&self.slow).remove(id);
+        }
+        if let WorldEvent::State(id, WorldState::Starting) = &event {
+            // The chat script tells again that it runs.
+            lock(&self.chatting).remove(id);
+        }
+        if let WorldEvent::Speed(id, news) = &event {
+            self.on_speed(id, *news);
         }
         if let WorldEvent::TunnelIp(id, ip) = event {
             let mut config = lock(&self.config);
@@ -458,6 +519,27 @@ impl Inner {
             }
             if let Err(e) = self.save(&config) {
                 crate::log::line(LOG, &format!("config.json could not be saved: {e}"));
+            }
+        }
+    }
+
+    /// Tells the owner that a world has been slow for over a minute, and why if that is clear.
+    fn on_speed(&self, id: &str, news: News) {
+        let name = lock(&self.config).worlds.iter().find(|w| w.id == id).map_or_else(|| id.to_string(), |w| w.name.clone());
+        match news {
+            News::Slow(tps) => {
+                let advice = if processor_is_stuck() {
+                    format!("It runs at {tps:.1} of 20 ticks a second because the processor is stuck at its lowest speed. Unplug the charger for 15 seconds, then plug it back in.")
+                } else {
+                    format!("For over a minute it has run below {SLOW_TPS:.0} of 20 ticks a second. Players feel this as lag.")
+                };
+                crate::log::line(LOG, &format!("{name} is slow. {advice}"));
+                crate::win::tray::notify(&format!("{name} is slow"), &advice);
+                lock(&self.slow).insert(id.to_string(), format!("This world is slow. {advice}"));
+            }
+            News::Fine(tps) => {
+                crate::log::line(LOG, &format!("{name} runs at full speed again ({tps:.1} of 20 ticks a second)."));
+                lock(&self.slow).remove(id);
             }
         }
     }
@@ -607,7 +689,7 @@ impl Inner {
             Request::OnlineVersions => me.online_versions(),
             Request::Library => me.library(),
             Request::StoreKey(key) => me.store_set_key(key.as_deref()),
-            Request::StoreSearch { kind, query, page, sort, category } => me.store_search(&kind, &query, page, &sort, &category),
+            Request::StoreSearch { section, query, page, sort } => me.store_search(&section, &query, page, &sort),
             Request::StoreInstall { kind, id, world } => me.store_install(&kind, &id, &world),
             Request::WorldSetup => me.world_setup(),
             Request::NetworkCheck => me.network_check(),
@@ -639,6 +721,8 @@ impl Inner {
         let config = lock(&self.config).clone();
         let outside = lock(&self.outside).clone();
         let runners = lock(&self.worlds).clone();
+        let slow = lock(&self.slow).clone();
+        let visible: HashSet<String> = lock(&self.bots).values().filter(|r| r.bot.is_online()).map(|r| r.world.clone()).collect();
         let worlds = config
             .worlds
             .iter()
@@ -654,14 +738,18 @@ impl Inner {
                     ("port", n(w.port)),
                     ("state", s(if pid.is_some() { "outside" } else { state_name(&state) })),
                     ("players", Json::Arr(players.iter().map(s).collect())),
+                    ("online", Json::Arr(players.iter().map(|name| self.online_player(name)).collect())),
                     ("run", Json::Bool(w.run)),
                     ("account", w.account.as_ref().map_or(Json::Null, s)),
                     ("tunnel", w.tunnel.as_ref().map_or(Json::Null, s)),
                     ("tunnel_ip", w.tunnel_ip.as_ref().map_or(Json::Null, s)),
                     ("shown", Json::Bool(shown(&config, w))),
+                    ("visible", Json::Bool(visible.contains(&w.id))),
                     ("mode", s(mode)),
                     ("picture", picture.map_or(Json::Null, |p| s(p.to_string_lossy()))),
                     ("pending", Json::Arr(self.pending_of(&w.id).iter().map(s).collect())),
+                    ("tps", runners.iter().find(|r| r.id() == w.id).and_then(|r| r.ticks()).map_or(Json::Null, |t| n(format!("{:.1}", t.per_second)))),
+                    ("slow", slow.get(&w.id).map_or(Json::Null, s)),
                 ];
                 if let WorldState::Failed(why) = &state {
                     fields.push(("problem", s(why)));
@@ -845,6 +933,9 @@ impl Inner {
             WorldAction::Delete => self.delete(id, &runner),
             WorldAction::Backups => self.backups_of(id),
             WorldAction::Metrics => Ok(self.metrics_of(id)),
+            WorldAction::Chat => self.chat_of(id, &runner),
+            WorldAction::Say(text) => self.say(id, &runner, &text),
+            WorldAction::TurnOnChat => self.turn_on_chat(id, &runner),
             WorldAction::Settings => self.settings(id),
             WorldAction::SetSettings(changes) => self.set_settings(id, &runner, &changes),
             WorldAction::GameRules => self.game_rules(id),
@@ -861,10 +952,14 @@ impl Inner {
             WorldAction::SetVersion(version) => self.set_version(id, &runner, &version),
             WorldAction::Packs => self.packs_of(id),
             WorldAction::Mods => self.mods_of(id),
-            WorldAction::InstallMod(path) => self.install_mod(id, &runner, mods::Source::File(Path::new(&path)), None),
+            WorldAction::InstallMod(path) => self.install_mod(id, &runner, mods::Source::File { path: Path::new(&path), texture: false }, None),
             WorldAction::InstallLibrary { kind, uuid, version } => self.install_library(id, &runner, &kind, &uuid, &version),
             WorldAction::SetMod { card, on } => self.set_mod(id, &runner, &card, on),
             WorldAction::UndoMod(card) => self.undo_mod(id, &runner, &card),
+            WorldAction::CheckMod(card) => self.check_mod(id, &card),
+            WorldAction::ModSettings(card) => self.mod_settings(id, &card),
+            WorldAction::SetModSettings { card, looks, values } => self.set_mod_settings(id, &runner, &card, &looks, &values),
+            WorldAction::SetPackOrder(cards) => self.set_pack_order(id, &runner, &cards),
             WorldAction::AddPack { kind, uuid, version } => self.add_pack(id, &runner, &kind, &uuid, &version),
             WorldAction::SetPack { kind, uuid, on } => self.change_pack(id, &runner, &kind, &uuid, |level, pack| crate::server::packs::set_on(level, pack, on)),
             WorldAction::MovePack { kind, uuid, up } => self.change_pack(id, &runner, &kind, &uuid, |level, pack| crate::server::packs::move_pack(level, pack, up)),

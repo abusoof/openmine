@@ -3,9 +3,11 @@
 pub use crate::app::config::WorldConfig;
 use crate::error::{Error, Result};
 use crate::server::backup::{BackupRun, BackupStep, backup_dir, backup_offline, copy_truncated, make, prune};
+use crate::server::chat::{self, Heard};
 use crate::server::layout::world_dir;
 use crate::server::output::{Line, parse_line};
 pub use crate::server::supervisor::{Do, Input, Supervisor, WorldState};
+use crate::server::ticks::{News, QUESTION, Step, TickMeter, Ticks, is_answer};
 use crate::server::tunnel::{Tunnel, apply, current_ip, parse_tunnel, resolve_v4};
 use crate::win::proc::Child;
 use std::collections::VecDeque;
@@ -42,7 +44,7 @@ impl Program {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorldEvent {
     State(String, WorldState),
     Player { world: String, joined: bool, name: String, xuid: String },
@@ -50,6 +52,10 @@ pub enum WorldEvent {
     BotWanted(String, bool),
     /// The tunnel has a new address, now written to `server.properties`. Keep it in the config.
     TunnelIp(String, String),
+    /// The server has been slow for over a minute, or fast again for as long.
+    Speed(String, News),
+    /// The chat script of this world told something.
+    Chat(String, Heard),
 }
 
 enum Msg {
@@ -70,6 +76,7 @@ pub struct WorldRunner {
     state: Arc<Mutex<WorldState>>,
     /// The running server's process id, or 0.
     pid: Arc<AtomicU32>,
+    ticks: Arc<Mutex<Option<Ticks>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -84,9 +91,10 @@ impl WorldRunner {
         let state = Arc::new(Mutex::new(WorldState::Stopped));
         let id = world.id.clone();
         let pid = Arc::new(AtomicU32::new(0));
-        let mut run = Run { source: format!("BDS {id}"), world, program, tx: tx.clone(), events, state: state.clone(), pid: pid.clone(), child: None, number: 0, backup: None, waiting: None };
+        let ticks = Arc::new(Mutex::new(None));
+        let mut run = Run { source: format!("BDS {id}"), world, program, tx: tx.clone(), events, state: state.clone(), pid: pid.clone(), child: None, number: 0, backup: None, waiting: None, running: false, meter: TickMeter::off(), ticks: ticks.clone() };
         let thread = std::thread::spawn(move || run.go(&rx));
-        WorldRunner { id, tx, state, pid, thread: Mutex::new(Some(thread)) }
+        WorldRunner { id, tx, state, pid, ticks, thread: Mutex::new(Some(thread)) }
     }
 
     pub fn id(&self) -> &str {
@@ -96,6 +104,11 @@ impl WorldRunner {
     /// The process id of the server while one runs.
     pub fn pid(&self) -> Option<u32> {
         Some(self.pid.load(Ordering::SeqCst)).filter(|pid| *pid != 0)
+    }
+
+    /// How fast the server runs, once it has been measured.
+    pub fn ticks(&self) -> Option<Ticks> {
+        *self.ticks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn send(&self, input: Input) {
@@ -174,13 +187,18 @@ struct Run {
     backup: Option<(BackupRun, Sender<Result<PathBuf>>)>,
     /// A backup asked for while the world was starting or stopping; it runs once that is over.
     waiting: Option<Sender<Result<PathBuf>>>,
+    /// The world is in the state `Running`.
+    running: bool,
+    meter: TickMeter,
+    /// The meter's last result, for `WorldRunner::ticks`.
+    ticks: Arc<Mutex<Option<Ticks>>>,
 }
 
 impl Run {
     fn go(&mut self, rx: &std::sync::mpsc::Receiver<Msg>) {
         let mut supervisor = Supervisor::new();
         loop {
-            let deadline = [supervisor.next_deadline(), self.backup.as_ref().and_then(|(b, _)| b.next_deadline())].into_iter().flatten().min();
+            let deadline = [supervisor.next_deadline(), self.backup.as_ref().and_then(|(b, _)| b.next_deadline()), self.meter.next_deadline()].into_iter().flatten().min();
             let msg = match deadline {
                 Some(deadline) => match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     Ok(msg) => msg,
@@ -196,10 +214,28 @@ impl Run {
                 Msg::Input(Input::Tick) => {
                     let steps = self.backup.as_mut().map(|(b, _)| b.tick(Instant::now())).unwrap_or_default();
                     self.backup_steps(steps);
+                    if self.backup.is_some() {
+                        self.meter.pause(Instant::now());
+                    } else {
+                        let step = self.meter.tick(Instant::now());
+                        self.measure(step);
+                    }
                     Input::Tick
                 }
                 Msg::Input(input) => input,
+                Msg::Line(number, text) if is_answer(&text) => {
+                    if number == self.number {
+                        let step = self.meter.answered(Instant::now());
+                        self.measure(step);
+                    }
+                    continue;
+                }
                 Msg::Line(number, text) if number == self.number => {
+                    if let Some((heard, words)) = chat::heard(&text) {
+                        crate::log::line(&self.source, &words);
+                        self.event(WorldEvent::Chat(self.world.id.clone(), heard));
+                        continue;
+                    }
                     crate::log::line(&self.source, &text);
                     let line = match parse_line(&text) {
                         // BDS does not say which port; this world's is the one it opens first.
@@ -290,6 +326,8 @@ impl Run {
             WorldState::Running { .. } if self.child.is_some() => {
                 let (run, steps) = BackupRun::start(Instant::now());
                 self.backup = Some((run, reply));
+                // Copying the world holds this thread, which would look like a slow server.
+                self.meter.pause(Instant::now());
                 self.backup_steps(steps);
             }
             WorldState::Stopped | WorldState::Waiting { .. } | WorldState::Failed(_) if self.child.is_none() => {
@@ -306,6 +344,16 @@ impl Run {
         }
     }
 
+    fn measure(&mut self, step: Step) {
+        if step.ask {
+            self.write(QUESTION);
+        }
+        if let Some(news) = step.news {
+            self.event(WorldEvent::Speed(self.world.id.clone(), news));
+        }
+        *self.ticks.lock().unwrap_or_else(PoisonError::into_inner) = self.meter.ticks();
+    }
+
     fn backup_steps(&mut self, steps: Vec<BackupStep>) {
         let mut queue = VecDeque::from(steps);
         while let Some(step) = queue.pop_front() {
@@ -315,11 +363,12 @@ impl Run {
                 BackupStep::Resume => self.write("save resume\n"),
                 BackupStep::Copy(files) => {
                     let (world_dir, target) = (self.world_dir(), self.target());
+                    let backups = target.parent().unwrap_or(&target);
                     let level = files.first().and_then(|(name, _)| name.split(['/', '\\']).next()).map(String::from);
                     let result = make(&world_dir, &target, |staging| {
                         copy_truncated(&world_dir.join("worlds"), &files, &staging.join("worlds"))?;
                         match &level {
-                            Some(level) => crate::server::backup::copy_world_packs(&world_dir.join("worlds").join(level), &staging.join("worlds").join(level)),
+                            Some(level) => crate::server::backup::copy_world_packs(&world_dir.join("worlds").join(level), &staging.join("worlds").join(level), backups),
                             None => Ok(()),
                         }
                     })
@@ -339,17 +388,18 @@ impl Run {
 
     fn finish_backup(&self, result: Result<PathBuf>, reply: Sender<Result<PathBuf>>) {
         match &result {
-            Ok(folder) => {
-                crate::log::line("BACKUP", &format!("{}: saved to {}", self.world.id, folder.display()));
-                if let Some(root) = folder.parent()
-                    && let Err(e) = prune(root, self.world.backup.keep)
-                {
-                    crate::log::line("BACKUP", &format!("Old backups could not be removed: {e}"));
-                }
-            }
+            Ok(folder) => crate::log::line("BACKUP", &format!("{}: saved to {}", self.world.id, folder.display())),
             Err(e) => crate::log::line("BACKUP", &format!("{}: the backup failed: {e}", self.world.id)),
         }
+        let root = result.as_ref().ok().and_then(|folder| folder.parent()).map(Path::to_path_buf);
         let _ = reply.send(result);
+        // Whoever waits for the backup does not wait for the old ones to go, which takes seconds
+        // for one with thousands of files.
+        if let Some(root) = root
+            && let Err(e) = prune(&root, self.world.backup.keep)
+        {
+            crate::log::line("BACKUP", &format!("Old backups could not be removed: {e}"));
+        }
     }
 
     fn event(&self, event: WorldEvent) {
@@ -375,6 +425,11 @@ impl Run {
             Do::StopBot => self.event(WorldEvent::BotWanted(self.world.id.clone(), false)),
             Do::Log(text) => crate::log::line(&self.source, &text),
             Do::Changed(state) => {
+                let running = matches!(state, WorldState::Running { .. });
+                if running != std::mem::replace(&mut self.running, running) {
+                    self.meter = if running { TickMeter::started(Instant::now()) } else { TickMeter::off() };
+                    *self.ticks.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                }
                 *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state.clone();
                 self.event(WorldEvent::State(self.world.id.clone(), state));
             }
@@ -412,10 +467,22 @@ impl Run {
         self.point_at_tunnel();
         // A restore cut off between its two renames leaves the world in `<level>.old`; starting
         // without it would make BDS create an empty world.
-        if let Some(level) = crate::server::properties::Properties::load(&self.world_dir().join("server.properties")).ok().and_then(|p| p.get("level-name").map(String::from))
-            && crate::server::backup::recover_level(&self.world_dir(), &level)?
+        let level = crate::server::properties::Properties::load(&self.world_dir().join("server.properties")).ok().and_then(|p| p.get("level-name").map(String::from));
+        if let Some(level) = &level
+            && crate::server::backup::recover_level(&self.world_dir(), level)?
         {
             crate::log::line(&self.source, "Put the world back from a restore that was cut off.");
+        }
+        // Mod changes made while the server ran: packs that left, Beta APIs to turn on.
+        if let Some(level) = &level
+            && let Err(e) = crate::server::packs::finish_at_start(&self.world_dir().join("worlds").join(level))
+        {
+            crate::log::line(&self.source, &format!("A mod change could not be finished before the start: {e}"));
+        }
+        if let Some(level) = &level
+            && let Err(e) = chat::prepare(&self.world_dir(), &self.world_dir().join("worlds").join(level))
+        {
+            crate::log::line(&self.source, &format!("The chat could not be made ready: {e}"));
         }
         let args: Vec<&str> = self.program.args.iter().map(String::as_str).collect();
         let env: Vec<(&str, &str)> = self.program.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -434,7 +501,8 @@ impl Run {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
                         let text = String::from_utf8_lossy(&bytes).trim_end_matches(['\r', '\n']).to_string();
-                        if tx.send(Msg::Line(number, text)).is_err() {
+                        // Empty lines follow every line of a script.
+                        if !text.trim().is_empty() && tx.send(Msg::Line(number, text)).is_err() {
                             return;
                         }
                     }
@@ -694,7 +762,7 @@ pub(crate) mod tests {
         let mut w = world("w8");
         (w.port, w.tunnel, w.tunnel_ip) = (19132, Some("h.ply.gg:40123".into()), Some("203.0.113.10".into()));
         fn moved(_: &crate::server::tunnel::Tunnel) -> Result<std::net::Ipv4Addr> {
-            Ok(std::net::Ipv4Addr::new(147, 185, 221, 9))
+            Ok(std::net::Ipv4Addr::new(203, 0, 113, 20))
         }
         let (tx, events) = channel();
         let runner = WorldRunner::start_with(w, Program { dir: wdir.clone(), resolve: moved, ..fake("normal") }, tx);

@@ -1,0 +1,275 @@
+// The page of one world: its head, and the tabs under it.
+
+import { Theme, Icons } from "theme.slint";
+import { App, World } from "models.slint";
+import { Words, H1, Icon, WorldPicture, Btn, Link, Note, Gap, StateLine, FriendsMark, Loading, Press } from "widgets.slint";
+import { Page, PowerButton } from "home.slint";
+import { ModsTab } from "mods.slint";
+import { PlayersTab } from "players.slint";
+import { WorldSettingsTab } from "world_settings.slint";
+import { BackupsTab } from "backups.slint";
+import { ConsoleTab } from "console.slint";
+import { ChatTab } from "chat.slint";
+
+component Back inherits Rectangle {
+    min-width: row.min-width;
+    height: 28.3px;
+    horizontal-stretch: 0;
+
+    accessible-role: button;
+    accessible-label: "Worlds";
+    accessible-action-default => {
+        App.go-home();
+    }
+
+    row := HorizontalLayout {
+        spacing: 6px;
+        cross-axis-alignment: center;
+
+        Icon {
+            source: Icons.back;
+            ink: press.has-hover ? Theme.text : Theme.muted;
+        }
+
+        Words {
+            text: "Worlds";
+            color: press.has-hover ? Theme.text : Theme.muted;
+            font-weight: 600;
+        }
+    }
+
+    press := Press {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            App.go-home();
+        }
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <string> key;
+    in property <string> text;
+    property <bool> on: World.tab == root.key;
+
+    min-width: words.preferred-width + 28px;
+    height: 42.3px;
+    horizontal-stretch: 0;
+
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-action-default => {
+        World.open-tab(root.key);
+    }
+
+    words := Words {
+        y: 0;
+        width: 100%;
+        height: parent.height - 2px;
+        horizontal-alignment: center;
+        text: root.text;
+        color: root.on || press.has-hover ? Theme.text : Theme.muted;
+        font-weight: 600;
+    }
+
+    if root.on: Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        background: Theme.green;
+    }
+
+    press := Press {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            World.open-tab(root.key);
+        }
+    }
+}
+
+component Head inherits VerticalLayout {
+    spacing: 10px;
+
+    HorizontalLayout {
+        spacing: 18px;
+        cross-axis-alignment: center;
+
+        WorldPicture {
+            side: 84px;
+            corner: 12px;
+            source: World.head.picture;
+            has: World.head.has-picture;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+
+            H1 {
+                text: World.head.name;
+                overflow: elide;
+            }
+
+            StateLine {
+                world: World.head;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                cross-axis-alignment: center;
+
+                Words {
+                    text: World.head.line + " ·";
+                    color: Theme.muted;
+                    overflow: elide;
+                }
+
+                FriendsMark {
+                    world: World.head;
+                }
+
+                if World.can-show: Link {
+                    text: "Show to friends";
+                    key: "show";
+                    clicked => {
+                        World.show();
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            if World.head.state == "running": Btn {
+                text: "Restart";
+                icon: Icons.restart;
+                key: "restart";
+                clicked => {
+                    World.restart();
+                }
+            }
+
+            PowerButton {
+                world: World.head;
+            }
+        }
+    }
+
+    if World.problem != "": Note {
+        kind: "error";
+        text: World.problem;
+    }
+
+    if World.pending != "": Note {
+        icon: Icons.restart;
+        text: World.pending;
+        tip: World.pending-tip;
+
+        Btn {
+            text: "Restart now";
+            small: true;
+            key: "restart";
+            clicked => {
+                World.restart();
+            }
+        }
+    }
+}
+
+export component WorldPage inherits Page {
+    HorizontalLayout {
+        alignment: start;
+        padding-bottom: 14px;
+
+        Back { }
+    }
+
+    Head { }
+
+    Gap {
+        size: 22px;
+    }
+
+    Rectangle {
+        height: 42.3px;
+
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Theme.line;
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+
+            Tab {
+                key: "mods";
+                text: "Mods";
+            }
+
+            Tab {
+                key: "players";
+                text: "Players";
+            }
+
+            Tab {
+                key: "settings";
+                text: "Settings";
+            }
+
+            Tab {
+                key: "backups";
+                text: "Backups";
+            }
+
+            Tab {
+                key: "console";
+                text: "Console";
+            }
+
+            Tab {
+                key: "chat";
+                text: "Chat";
+            }
+        }
+    }
+
+    Gap {
+        size: 18px;
+    }
+
+    if World.loading: Loading { }
+
+    if !World.loading && World.error != "": VerticalLayout {
+        padding-top: 10px;
+
+        Note {
+            kind: "error";
+            text: World.error;
+        }
+    }
+
+    if !World.loading && World.error == "" && World.tab == "mods": ModsTab {
+        near(y) => {
+            root.scroll-near(y);
+        }
+    }
+
+    if !World.loading && World.error == "" && World.tab == "players": PlayersTab { }
+    if !World.loading && World.error == "" && World.tab == "settings": WorldSettingsTab { }
+    if !World.loading && World.error == "" && World.tab == "backups": BackupsTab { }
+    if !World.loading && World.error == "" && World.tab == "console": ConsoleTab { }
+    if !World.loading && World.error == "" && World.tab == "chat": ChatTab { }
+
+    // Something is dragged near the top or the bottom edge: the page goes on under it.
+    function scroll-near(y: length) {
+        if y < root.absolute-position.y + 30px {
+            root.scroll-by(-12px);
+        } else if y > root.absolute-position.y + root.height - 30px {
+            root.scroll-by(12px);
+        }
+    }
+}

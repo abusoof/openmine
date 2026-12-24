@@ -4,7 +4,6 @@ pub mod auth;
 pub mod bds;
 pub mod bot;
 pub mod server;
-pub mod ui;
 pub mod codec;
 pub mod engine;
 pub mod error;

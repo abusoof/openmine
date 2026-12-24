@@ -1,0 +1,493 @@
+// What the window shows and what it asks for. The Rust side (window/src/ui) fills the properties
+// and answers the callbacks; the pages only draw them.
+
+// The dialog that is open over the page.
+export enum Sheet { none, confirm, ask, add-world, world-form, mod-settings, browser, sign-in, bot-settings, findings }
+
+export struct ToastView {
+    id: int,
+    kind: string, // ok, warn, error
+    text: string,
+}
+
+export global App {
+    in property <string> page: "home"; // home, world, settings
+    in property <bool> known; // the window asked the engine, so it knows if it runs
+    in property <bool> up; // the engine answers
+    in property <bool> starting; // this window just started the engine
+    in property <int> adding; // mods and maps being added
+    in property <bool> standby; // this PC uses Modern Standby
+    in property <bool> dropping; // files hang over the window
+    in property <[ToastView]> toasts;
+    in property <Sheet> sheet: Sheet.none;
+    in property <int> jobs; // changes when a button starts or stops working
+    in property <int> visit; // changes when a page opens, so it starts at its top
+    in-out property <length> window-width: 1180px;
+    in-out property <length> window-height: 780px;
+
+    pure callback is-busy(key: string, jobs: int) -> bool;
+    callback go-home();
+    callback go-settings();
+    callback open-world(id: string);
+    callback start-engine();
+    callback open-url(url: string);
+    callback open-folder(path: string);
+    callback copy(text: string);
+    callback drop-toast(id: int);
+    callback close-sheet();
+}
+
+// ---------- the dialogs ----------
+
+export global Confirm {
+    in property <string> heading;
+    in property <string> text;
+    in property <string> ok: "OK";
+    in property <string> cancel: "Cancel";
+    in property <bool> danger;
+    callback yes();
+}
+
+export global Ask {
+    in property <string> heading;
+    in property <string> note;
+    in property <string> label;
+    in property <string> ok: "OK";
+    in-out property <string> value;
+    callback done(value: string);
+}
+
+export global WorldForm {
+    in property <string> heading;
+    in property <string> ok;
+    in property <string> source; // the world file; empty for a new world
+    in property <[string]> versions;
+    in-out property <string> name;
+    in-out property <int> version;
+    callback submit();
+}
+
+export struct FindingView {
+    ok: bool,
+    title: string,
+    words: string,
+    fix: string,
+}
+
+export global Findings {
+    in property <[FindingView]> list;
+}
+
+export global SignIn {
+    in property <string> uri;
+    in property <string> code;
+    in property <string> error;
+}
+
+export global BotForm {
+    in property <string> gamertag;
+    in-out property <string> host-name;
+    in-out property <string> world-name;
+    in-out property <string> every;
+    in-out property <bool> accept-friends;
+    in-out property <bool> hide-old;
+    in-out property <bool> ipv6;
+    callback save();
+}
+
+// ---------- worlds ----------
+
+// The small round picture of someone who plays now.
+export struct FaceView {
+    xuid: string,
+    name: string,
+    letter: string,
+    picture: image,
+    has-picture: bool,
+}
+
+export struct WorldView {
+    id: string,
+    name: string,
+    picture: image,
+    has-picture: bool,
+    state: string,
+    word: string,
+    dot: string, // the color of the dot: "", green, amber or red
+    pulse: bool,
+    players: string, // the names of who plays now
+    faces: [FaceView],
+    more: string, // how many play besides the faces, like +2
+    line: string,
+    friends: bool, // friends see it in their list now
+    friends-tip: string,
+    tps: string, // empty while it does not run
+    tps-ink: string, // "", green, amber or red
+    power: string, // stop, starting, stopping, end or start
+}
+
+export global Home {
+    in property <[WorldView]> worlds;
+    in property <string> version; // the newest server on this PC; empty when there is none
+    in property <string> account; // the gamertag of the first bot account; empty when there is none
+    callback power(id: string, action: string);
+    callback add-world();
+    callback get-server();
+    callback add-account();
+    callback new-world();
+    callback world-file();
+    callback map();
+    callback server-folder();
+}
+
+export global World {
+    in property <WorldView> head;
+    in property <bool> can-show; // it has an account, and friends do not see it
+    in property <string> problem;
+    in property <string> pending;
+    in property <string> pending-tip;
+    in property <string> tab: "mods";
+    in property <bool> loading;
+    in property <string> error;
+    callback open-tab(tab: string);
+    callback restart();
+    callback show();
+}
+
+// ---------- mods ----------
+
+export struct ModView {
+    id: string,
+    title: string,
+    kind: string, // mod, texture or shader
+    picture: image,
+    has-picture: bool,
+    on: bool,
+    tag: string,
+    about: string,
+    covered: string,
+    notes: [string],
+    tip: string,
+    has-settings: bool,
+    number: int, // its place in the section, from 1
+    last: bool,
+    y: length,
+    height: length,
+    moving: bool,
+}
+
+export struct SectionView {
+    word: string,
+    name: string,
+    about: string,
+    many: bool,
+    mixed: bool,
+    height: length,
+    mods: [ModView],
+}
+
+export struct InstallView {
+    key: int,
+    name: string,
+    words: string,
+    state: string, // waiting, running or failed
+    open: string, // a page to open by hand
+}
+
+export global Mods {
+    in property <int> count;
+    in property <[string]> problems;
+    in property <[InstallView]> installs;
+    in property <[SectionView]> sections;
+    in property <bool> empty;
+    callback add();
+    callback dismiss(key: int);
+    callback move(kind: string, id: string, by: int);
+    callback drag-start(kind: string, id: string);
+    callback drag-move(y: length);
+    callback drag-end();
+    callback best-order(kind: string);
+    callback check(id: string);
+    callback open-settings(id: string);
+    callback switch(id: string, on: bool);
+    callback remove(id: string);
+}
+
+export struct LookOption {
+    folder: string,
+    name: string,
+    note: string,
+    usual: bool,
+}
+
+export struct LookView {
+    pack: string,
+    legend: string,
+    was: string,
+    picked: string,
+    options: [LookOption],
+}
+
+export struct PickOption {
+    name: string,
+    text: string,
+    on: bool,
+}
+
+export struct SetView {
+    pack: string,
+    name: string,
+    kind: string, // words, switch, slider, choice or choices
+    text: string,
+    on: bool,
+    value: float,
+    min: float,
+    max: float,
+    step: float,
+    index: int,
+    words: [string],
+    options: [PickOption],
+}
+
+export struct CommandView {
+    name: string,
+    text: string,
+}
+
+export global ModSettings {
+    in property <string> title;
+    in property <bool> saves;
+    in property <[LookView]> looks;
+    in property <[SetView]> items;
+    in property <bool> in-game;
+    in property <string> lead;
+    in property <[CommandView]> commands;
+    in property <[CommandView]> others;
+    in property <string> kept;
+    callback save();
+}
+
+// ---------- the mod and map browser ----------
+
+export struct ResultView {
+    id: string,
+    name: string,
+    tag: string,
+    line: string,
+    summary: string,
+    picture: image,
+    has-picture: bool,
+    state: string, // "", waiting, running or done
+}
+
+export global Browser {
+    in property <int> visit; // changes with every new search, so its results start at the top
+    in property <string> heading;
+    in property <bool> maps;
+    in property <string> kind; // mod, texture or shader
+    in property <[ResultView]> results;
+    in property <bool> loading;
+    in property <bool> more;
+    in property <bool> configured: true;
+    in property <string> error;
+    in property <string> nothing;
+    in-out property <string> query;
+    in-out property <int> sort;
+    in-out property <string> key;
+    callback typed();
+    callback pick-kind(kind: string);
+    callback pick-sort(index: int);
+    callback show-more();
+    callback add(id: string, name: string);
+    callback file();
+    callback save-key();
+}
+
+// ---------- players ----------
+
+export struct PlayerView {
+    xuid: string,
+    name: string,
+    letter: string,
+    picture: image,
+    has-picture: bool,
+    online: bool,
+    seen: string,
+    allowed: bool,
+    role: int,
+}
+
+export struct TriedView {
+    xuid: string,
+    name: string,
+    letter: string,
+    at: string,
+}
+
+export global Players {
+    in property <string> summary;
+    in property <bool> allow-list;
+    in property <bool> stopped;
+    in property <int> usual-role: -1;
+    in property <[PlayerView]> players;
+    in property <[TriedView]> tried;
+    callback add();
+    callback set-allow-list(on: bool);
+    callback set-usual-role(index: int);
+    callback allow(xuid: string);
+    callback allow-tried(xuid: string, name: string);
+    callback set-role(xuid: string, index: int);
+    callback remove(xuid: string);
+}
+
+// ---------- settings of one world ----------
+
+export struct FieldView {
+    key: string,
+    label: string,
+    note: string,
+    kind: string, // switch, choice, number, decimal or text
+    value: string,
+    index: int,
+    choices: [string],
+    words: [string],
+    off: bool,
+    min: int,
+    max: int,
+}
+
+export struct RuleView {
+    name: string,
+    label: string,
+    is-switch: bool,
+    value: string,
+}
+
+export global WorldSettings {
+    in property <bool> stopped;
+    in property <bool> dirty;
+    in property <string> version;
+    in property <[string]> newer;
+    in property <[string]> accounts;
+    in property <int> account;
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <[FieldView]> game;
+    in property <[FieldView]> who;
+    in property <[FieldView]> performance;
+    in property <[FieldView]> chat;
+    in property <[FieldView]> advanced;
+    in property <[RuleView]> rules;
+    in-out property <string> name;
+    in-out property <string> tunnel;
+    in-out property <int> newer-index;
+    callback edited(key: string, value: string);
+    callback save();
+    callback discard();
+    callback rename();
+    callback change-picture();
+    callback move-version();
+    callback pick-account(index: int);
+    callback set-rule(name: string, value: string);
+    callback save-tunnel();
+    callback diagnose();
+    callback firewall();
+    callback ports();
+    callback make-copy();
+    callback save-file();
+    callback delete();
+}
+
+// ---------- backups and the console ----------
+
+export struct BackupView {
+    name: string,
+    words: string,
+    size: string,
+}
+
+export global Backups {
+    in property <string> summary;
+    in property <string> dir;
+    in property <string> warning;
+    in property <[BackupView]> list;
+    in-out property <bool> on;
+    in-out property <string> time;
+    in-out property <string> keep;
+    callback now();
+    callback save();
+    callback restore(name: string);
+}
+
+export global Console {
+    in property <string> log;
+    in property <int> opened; // changes when the tab opens, so the log starts at its end
+    in-out property <string> command;
+    callback send();
+}
+
+// ---------- the chat of a world ----------
+
+export struct MessageView {
+    said: bool, // someone wrote it; otherwise someone came or went
+    first: bool, // the first of a few in a row that belong together
+    name: string,
+    letter: string,
+    picture: image,
+    has-picture: bool,
+    at: string,
+    text: string,
+}
+
+export global Chat {
+    in property <string> state; // on, off, waiting (for a restart) or failed; empty until it is known
+    in property <[MessageView]> messages;
+    in property <int> opened; // changes when the tab opens, so the chat starts at its end
+    in-out property <string> text;
+    callback send();
+    callback turn-on();
+}
+
+// ---------- the Settings page ----------
+
+export struct AccountView {
+    id: string,
+    gamertag: string,
+    letter: string,
+    word: string,
+    dot: string,
+    needs-login: bool,
+}
+
+export global Settings {
+    in property <[AccountView]> accounts;
+    in property <string> versions;
+    in property <[FieldView]> setup;
+    in property <string> setup-error;
+    in property <bool> setup-dirty;
+    in property <bool> autostart;
+    in property <bool> several;
+    in property <string> backup-folder;
+    in property <string> network;
+    in property <string> home;
+    in property <string> version;
+    in property <string> update-text;
+    in property <string> update; // the newer version; empty when there is none
+    in property <bool> update-ready;
+    in-out property <string> key;
+    callback bot-settings(id: string);
+    callback remove-account(id: string);
+    callback setup-edited(key: string, value: string);
+    callback setup-save();
+    callback setup-discard();
+    callback save-key();
+    callback remove-key();
+    callback set-autostart(on: bool);
+    callback set-several(on: bool);
+    callback pick-backup-folder();
+    callback usual-backup-folder();
+    callback check-network();
+    callback check-update();
+    callback download-update();
+    callback apply-update();
+}

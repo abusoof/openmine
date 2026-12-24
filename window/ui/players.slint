@@ -1,0 +1,204 @@
+// The Players tab: who may join, and as what.
+
+import { Theme, Icons } from "theme.slint";
+import { Players, PlayerView, TriedView } from "models.slint";
+import { Words, Small, H2, H3, Avatar, Dot, Btn, IconBtn, Look, Switch, Select, Row, Field, GroupBody } from "widgets.slint";
+
+component PlayerRow inherits Row {
+    in property <PlayerView> player;
+
+    Avatar {
+        letter: root.player.letter;
+        source: root.player.picture;
+        has: root.player.has-picture;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+
+        Words {
+            text: root.player.name;
+            font-weight: 600;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+
+            if root.player.online: HorizontalLayout {
+                padding-left: 3px;
+                padding-right: 7px;
+                cross-axis-alignment: center;
+
+                Dot {
+                    kind: "green";
+                }
+            }
+
+            Small {
+                text: root.player.seen + (root.player.allowed ? "" : " · ");
+            }
+
+            if !root.player.allowed: Small {
+                text: "not on the list";
+                color: Theme.amber;
+            }
+        }
+    }
+
+    if !root.player.allowed: Btn {
+        text: "Allow";
+        small: true;
+        key: "allow " + root.player.xuid;
+        clicked => {
+            Players.allow(root.player.xuid);
+        }
+    }
+
+    Select {
+        width: 150px;
+        options: ["World default", "Operator", "Member", "Visitor"];
+        index: root.player.role;
+        key: "role " + root.player.xuid;
+        tip: "Role";
+        picked(index) => {
+            Players.set-role(root.player.xuid, index);
+        }
+    }
+
+    IconBtn {
+        icon: Icons.trash;
+        danger: true;
+        tip: "Remove";
+        clicked => {
+            Players.remove(root.player.xuid);
+        }
+    }
+}
+
+component TriedRow inherits Row {
+    in property <TriedView> player;
+
+    Avatar {
+        letter: root.player.letter;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+
+        Words {
+            text: root.player.name;
+            font-weight: 600;
+            overflow: elide;
+        }
+
+        Small {
+            text: root.player.at;
+        }
+    }
+
+    Btn {
+        text: "Allow";
+        small: true;
+        look: Look.primary;
+        key: "allow " + root.player.xuid;
+        clicked => {
+            Players.allow-tried(root.player.xuid, root.player.name);
+        }
+    }
+}
+
+export component PlayersTab inherits VerticalLayout {
+    alignment: start;
+
+    HorizontalLayout {
+        spacing: 12px;
+        cross-axis-alignment: end;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            H2 {
+                text: "Players";
+            }
+
+            Words {
+                text: Players.summary;
+                color: Theme.muted;
+            }
+        }
+
+        Btn {
+            text: "Add player";
+            icon: Icons.plus;
+            look: Look.primary;
+            clicked => {
+                Players.add();
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 12px;
+
+        GroupBody {
+            Field {
+                label: "Only players on this list can join";
+                note: "Anyone else sees \"You are not invited to this world\".";
+
+                Switch {
+                    checked: Players.allow-list;
+                    key: "allow list";
+                    label: "Only players on this list can join";
+                    toggled(on) => {
+                        Players.set-allow-list(on);
+                    }
+                }
+            }
+
+            Field {
+                label: "New players get";
+                note: Players.stopped ? "The role of players without a role of their own." : "Stop the world to change this.";
+                last: true;
+
+                Select {
+                    options: ["Visitor (only looks)", "Member", "Operator (can use commands)"];
+                    index: Players.usual-role;
+                    enabled: Players.stopped;
+                    key: "usual role";
+                    picked(index) => {
+                        Players.set-usual-role(index);
+                    }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+
+        for player in Players.players: PlayerRow {
+            player: player;
+        }
+    }
+
+    if Players.tried.length > 0: VerticalLayout {
+        padding-top: 22px;
+        spacing: 8px;
+
+        VerticalLayout {
+            padding-bottom: 4px;
+
+            H3 {
+                text: "Tried to join";
+            }
+        }
+
+        for player in Players.tried: TriedRow {
+            player: player;
+        }
+    }
+}

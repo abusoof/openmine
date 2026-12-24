@@ -85,9 +85,8 @@ impl Inner {
         let backup = self.fresh_backup(id, runner)?;
         let worlds = backup.join("worlds");
         let level = crate::server::layout::read_dir(&worlds)?.into_iter().find(|e| e.path().is_dir()).ok_or_else(|| Error::Invalid("The backup has no world in it.".into()))?;
-        let files = crate::zip::files_under(&level.path(), "")?;
         let part = target.with_extension("mcworld.part");
-        crate::zip::write(&part, &files)?;
+        crate::server::backup::export_saved_level(&level.path(), &part)?;
         std::fs::rename(&part, &target).map_err(|e| Error::io("saving the .mcworld file", &e))?;
         crate::log::line(LOG, &format!("Exported {} ({id}) to {}.", world.name, target.display()));
         Ok(Reply::done(format!("Exported {} to {}.", world.name, target.display())))

@@ -21,6 +21,8 @@ const USAGE: &str = "Usage:
   oc24cli world <id> start [--alone]            --alone stops the world that runs now
   oc24cli world <id> stop|restart|backup|run on|run off|tunnel <host:port|none>
   oc24cli world <id> cmd <text>                for example: allowlist reload
+  oc24cli world <id> chat [on]                  the newest messages; on turns on Beta APIs, which the chat needs
+  oc24cli world <id> say <text>                 writes to everyone who plays
   oc24cli world <id> end                       end its server left running by an earlier engine
   oc24cli world <id> account <account|none>     move a stopped world to an account
   oc24cli world <id> firewall                  let friends outside reach it (asks Windows)
@@ -211,6 +213,9 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                     },
                     "cmd" if words.is_empty() => return Err(format!("Write the command to send, for example: allowlist reload\n{USAGE}")),
                     "cmd" => WorldAction::Command(words.join(" ")),
+                    "chat" if words.first().is_some_and(|w| w == "on") => no_more(&words[1..]).map(|()| WorldAction::TurnOnChat)?,
+                    "chat" => simple(WorldAction::Chat)?,
+                    "say" => WorldAction::Say(words.join(" ")),
                     "rename" if words.is_empty() => return Err(format!("Write the new name.\n{USAGE}")),
                     "rename" => WorldAction::Rename(words.join(" ")),
                     "delete" => simple(WorldAction::Delete)?,
@@ -370,7 +375,8 @@ fn print_reply(request: &Request, reply: &Reply) {
             for w in &worlds {
                 let players: Vec<String> = items(w, "players").iter().filter_map(Json::str).map(String::from).collect();
                 let port = w.get("port").and_then(Json::i64).unwrap_or(0);
-                println!("{:<4} {:<24} {:<9} port {port:<6} {} players", text(w, "id"), text(w, "name"), text(w, "state"), players.len());
+                let speed = if let Some(Json::Num(tps)) = w.get("tps") { format!("   {tps} tps") } else { String::new() };
+                println!("{:<4} {:<24} {:<9} port {port:<6} {} players{speed}", text(w, "id"), text(w, "name"), text(w, "state"), players.len());
                 if !players.is_empty() {
                     println!("     playing: {}", players.join(", "));
                 }
@@ -400,6 +406,13 @@ fn print_reply(request: &Request, reply: &Reply) {
             if !pending.is_empty() {
                 println!("Waiting for a restart: {}", pending.join(", "));
             }
+        }
+        Request::World { action: WorldAction::Chat, .. } => {
+            for message in items(&reply.data, "messages") {
+                let who = if message.get("said").and_then(Json::bool) == Some(true) { format!("<{}> ", text(&message, "name")) } else { String::new() };
+                println!("{}  {who}{}", text(&message, "at"), text(&message, "text"));
+            }
+            println!("Chat: {}", text(&reply.data, "state"));
         }
         Request::FindPlayer { .. } => println!("{} ({})", text(&reply.data, "name"), text(&reply.data, "xuid")),
         Request::World { action: WorldAction::Extras, .. } => {

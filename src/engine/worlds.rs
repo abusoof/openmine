@@ -2,7 +2,7 @@
 //! changes a person makes to a world (name, picture, copies, backups).
 
 use super::*;
-use crate::server::backup::{MADE_THIS_MINUTE, SETTINGS, copy_dir, is_backup_name, list, restore_into};
+use crate::server::backup::{MADE_THIS_MINUTE, SETTINGS, copy_dir, copy_saved_level, is_backup_name, list, restore_into};
 use crate::server::import::{VISITOR_WARNING, visitor_by_default};
 use crate::server::names::level_name;
 use crate::server::properties::Properties;
@@ -290,7 +290,7 @@ impl Inner {
                 }
             }
             let level = level_name(&name, &world.id);
-            copy_dir(&backup.join("worlds").join(&old_level), &staging.join("worlds").join(&level))?;
+            copy_saved_level(&backup.join("worlds").join(&old_level), &staging.join("worlds").join(&level), None)?;
             let path = staging.join("server.properties");
             let mut props = Properties::load(&path).unwrap_or_else(|_| new_world_properties(&name, &level, world.port, world.port_v6, cores));
             props.set("level-name", &level);
@@ -451,6 +451,8 @@ impl Inner {
         let restored = restore_into(&backup, &wdir, &level, || {
             if wdir.join("worlds").join(&level).is_dir() { self.fresh_backup(id, runner).map(drop) } else { Ok(()) }
         });
+        // It is another world now, which the backup from before a change of mods does not hold.
+        lock(&self.mods_backup).remove(id);
         if was_busy {
             runner.send(Input::Start);
         }

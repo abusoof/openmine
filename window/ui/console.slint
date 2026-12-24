@@ -1,0 +1,85 @@
+// The Console tab: what the server writes, and a line to tell it something.
+
+import { Theme, Icons } from "theme.slint";
+import { App, Console } from "models.slint";
+import { Btn, Look, LineInput, Scroller } from "widgets.slint";
+
+export component ConsoleTab inherits VerticalLayout {
+    property <int> opened: Console.opened;
+    property <string> log: Console.log;
+    property <bool> at-end: true; // the newest line shows, so the log goes on with it
+
+    height: max(280px, App.window-height - 360px);
+    spacing: 10px;
+
+    init => {
+        page.to-end();
+    }
+    changed opened => {
+        root.at-end = true;
+        page.to-end();
+    }
+    changed log => {
+        if root.at-end {
+            page.to-end();
+        }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+        background: Theme.log;
+        border-width: 1px;
+        border-color: Theme.line;
+        border-radius: 10px;
+
+        page := Scroller {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            scrolled => {
+                root.at-end = -self.offset >= self.hidden - 40px;
+            }
+
+            VerticalLayout {
+                padding: 12px;
+                alignment: start;
+
+                text := TextInput {
+                    text: Console.log;
+                    read-only: true;
+                    single-line: false;
+                    wrap: word-wrap;
+                    color: #cfd6dc;
+                    selection-background-color: #2f5f8f;
+                    selection-foreground-color: #ffffff;
+                    font-family: Theme.mono;
+                    font-size: 12.5px;
+                    line-height-factor: 1.29;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        LineInput {
+            horizontal-stretch: 1;
+            text <=> Console.command;
+            face: Theme.mono;
+            placeholder: "A server command, for example: say Hello";
+            accepted => {
+                Console.send();
+            }
+        }
+
+        Btn {
+            text: "Send";
+            look: Look.primary;
+            clicked => {
+                Console.send();
+            }
+        }
+    }
+}

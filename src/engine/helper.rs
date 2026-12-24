@@ -98,6 +98,11 @@ struct Command {
     must_succeed: bool,
 }
 
+/// Windows ends a task when the PC goes to battery and after three days, unless told otherwise.
+/// Both would take the servers down with the engine: one blink of the power did on 2026-12-24.
+/// `schtasks` has no switch for either.
+const TASK_SETTINGS: &str = r"$ErrorActionPreference = 'Stop'; $task = Get-ScheduledTask -TaskName 'One Click 24' -TaskPath '\'; $task.Settings.StopIfGoingOnBatteries = $false; $task.Settings.DisallowStartIfOnBatteries = $false; $task.Settings.ExecutionTimeLimit = 'PT0S'; $null = Set-ScheduledTask -InputObject $task";
+
 fn commands(job: &AdminJob, user: &str) -> Vec<Command> {
     let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     match job {
@@ -114,7 +119,9 @@ fn commands(job: &AdminJob, user: &str) -> Vec<Command> {
             args.push(format!("\"{}\" --engine", exe.display()));
             // /it: runs only while the user is signed in, so no password is stored or asked for.
             args.extend(strings(&["/sc", "onlogon", "/ru", user, "/it", "/rl", "LIMITED", "/f"]));
-            vec![Command { program: "schtasks", args, must_succeed: true }]
+            let mut settings = strings(&["-NoProfile", "-NonInteractive", "-Command"]);
+            settings.push(TASK_SETTINGS.into());
+            vec![Command { program: "schtasks", args, must_succeed: true }, Command { program: "powershell", args: settings, must_succeed: true }]
         }
         AdminJob::Autostart { on: false, .. } => vec![Command { program: "schtasks", args: strings(&["/delete", "/tn", TASK_NAME, "/f"]), must_succeed: false }],
     }
@@ -230,7 +237,7 @@ mod tests {
     fn autostart_command_lines_are_exact() {
         let exe = PathBuf::from(r"C:\Program Files\One Click 24\oc24.exe");
         let on = commands(&AdminJob::Autostart { exe: exe.clone(), on: true }, r"PC\abu");
-        assert_eq!(on.len(), 1);
+        assert_eq!(on.len(), 2);
         assert_eq!(on[0].program, "schtasks");
         assert_eq!(
             on[0].args,

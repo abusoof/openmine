@@ -1,0 +1,172 @@
+// The Chat tab: what the players write, and a line to answer them.
+
+import { Theme, Icons } from "theme.slint";
+import { App, Chat, MessageView } from "models.slint";
+import { Words, Small, Para, Icon, Avatar, Copyable, Btn, Look, LineInput, Note, Scroller, Empty } from "widgets.slint";
+
+component Message inherits HorizontalLayout {
+    in property <MessageView> message;
+
+    padding-top: root.message.first ? 10px : 3px;
+    spacing: 10px;
+
+    VerticalLayout {
+        width: 28px;
+        alignment: start;
+
+        if root.message.said && root.message.first: Avatar {
+            side: 28px;
+            letter: root.message.letter;
+            source: root.message.picture;
+            has: root.message.has-picture;
+        }
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+
+        if root.message.said && root.message.first: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            cross-axis-alignment: center;
+
+            Words {
+                text: root.message.name;
+                font-weight: 700;
+            }
+
+            Small {
+                text: root.message.at;
+                color: Theme.faint;
+            }
+        }
+
+        if root.message.said: Copyable {
+            text: root.message.text;
+            line-height-factor: 1.15;
+        }
+
+        if !root.message.said: Small {
+            text: root.message.text;
+        }
+    }
+}
+
+export component ChatTab inherits VerticalLayout {
+    property <int> opened: Chat.opened;
+    property <length> hidden: page.hidden;
+    property <bool> at-end: true; // the newest message shows, so the chat goes on with it
+
+    height: max(280px, App.window-height - 360px);
+    spacing: 10px;
+
+    changed opened => {
+        root.at-end = true;
+        page.to-end();
+    }
+    changed hidden => {
+        if root.at-end {
+            page.to-end();
+        }
+    }
+
+    if Chat.state == "failed": Note {
+        text: "This server version does not give out its chat. New messages do not show here.";
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+        background: Theme.log;
+        border-width: 1px;
+        border-color: Theme.line;
+        border-radius: 10px;
+
+        page := Scroller {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            visible: Chat.state != "off" && Chat.messages.length > 0;
+            scrolled => {
+                root.at-end = -self.offset >= self.hidden - 40px;
+            }
+
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 4px;
+                padding-bottom: 14px;
+                alignment: start;
+
+                for message in Chat.messages: Message {
+                    message: message;
+                }
+            }
+        }
+
+        if Chat.state != "" && Chat.state != "off" && Chat.messages.length == 0: Empty {
+            icon: Icons.chat;
+            text: Chat.state == "waiting" ? "The chat shows here after the world restarts." : "Nobody has written anything yet.";
+        }
+
+        if Chat.state == "off": VerticalLayout {
+            alignment: center;
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: center;
+
+                Icon {
+                    side: 36px;
+                    source: Icons.chat;
+                    ink: Theme.faint;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+
+                Para {
+                    width: 460px;
+                    horizontal-alignment: center;
+                    text: "Minecraft gives out its chat only with its Beta APIs experiment on. Experiments turn achievements off in this world. The world is backed up first.";
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+
+                Btn {
+                    text: "Turn on chat";
+                    look: Look.primary;
+                    key: "chat";
+                    clicked => {
+                        Chat.turn-on();
+                    }
+                }
+            }
+        }
+    }
+
+    if Chat.state != "" && Chat.state != "off": HorizontalLayout {
+        spacing: 8px;
+
+        LineInput {
+            horizontal-stretch: 1;
+            text <=> Chat.text;
+            placeholder: "Write to everyone who plays";
+            accepted => {
+                Chat.send();
+            }
+        }
+
+        Btn {
+            text: "Send";
+            look: Look.primary;
+            clicked => {
+                Chat.send();
+            }
+        }
+    }
+}

@@ -6,14 +6,49 @@ use crate::server::players::{Player, Role, read_players, remove_player, write_pl
 
 /// Only pictures from Xbox's own image server are fetched.
 const PICTURES: &str = "https://images-eds-ssl.xboxlive.com/";
+/// A picture older than this is asked for again when its player joins.
+const PICTURE_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 fn is_xuid(text: &str) -> bool {
     !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Gets the picture of each player who joins, one after the other, until the engine ends.
+pub(super) fn start_pictures(inner: std::sync::Weak<Inner>, joins: Receiver<(String, String)>) {
+    std::thread::spawn(move || {
+        for (name, xuid) in joins {
+            match inner.upgrade() {
+                Some(me) if !me.exit.load(Ordering::SeqCst) => me.refresh_picture(&name, &xuid),
+                _ => return,
+            }
+        }
+    });
+}
+
 impl Inner {
     fn picture_file(&self, xuid: &str) -> PathBuf {
         self.home.join("cache").join("players").join(format!("{xuid}.png"))
+    }
+
+    /// The file of a player's picture, or null while there is none.
+    pub(super) fn picture_of(&self, xuid: &str) -> Json {
+        Some(self.picture_file(xuid)).filter(|f| is_xuid(xuid) && f.is_file()).map_or(Json::Null, |f| s(f.to_string_lossy()))
+    }
+
+    /// Someone who plays now.
+    pub(super) fn online_player(&self, name: &str) -> Json {
+        let xuid = lock(&self.xuids).get(name).cloned().unwrap_or_default();
+        obj(vec![("name", s(name)), ("xuid", s(&xuid)), ("picture", self.picture_of(&xuid))])
+    }
+
+    fn refresh_picture(&self, name: &str, xuid: &str) {
+        let age = std::fs::metadata(self.picture_file(xuid)).and_then(|m| m.modified()).ok().map(|at| at.elapsed().unwrap_or_default());
+        if !is_xuid(xuid) || age.is_some_and(|age| age < PICTURE_AGE) || lock(&self.config).accounts.is_empty() {
+            return;
+        }
+        if let Err(e) = self.find_player(name, None) {
+            crate::log::line(LOG, &format!("The picture of {name} could not be fetched: {e}"));
+        }
     }
 
     /// The Xbox player with this gamertag, asked with `account`'s sign-in, or the first account's.
@@ -81,7 +116,7 @@ impl Inner {
                     ("role", p.role.map_or(Json::Null, |r| s(r.word()))),
                     ("online", Json::Bool(!p.name.is_empty() && online.contains(&p.name))),
                     ("seen", p.seen.as_ref().map_or(Json::Null, s)),
-                    ("picture", Some(self.picture_file(&p.xuid)).filter(|f| is_xuid(&p.xuid) && f.is_file()).map_or(Json::Null, |f| s(f.to_string_lossy()))),
+                    ("picture", self.picture_of(&p.xuid)),
                 ])
             })
             .collect();

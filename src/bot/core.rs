@@ -303,7 +303,8 @@ impl Core {
         Some(self.friends_not_before.map_or(at, |limit| at.max(limit)))
     }
 
-    fn is_online(&self) -> bool {
+    /// Whether the world stands in the friends list now.
+    pub fn is_online(&self) -> bool {
         matches!(self.phase, Phase::Online { .. })
     }
 

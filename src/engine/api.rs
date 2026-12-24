@@ -36,7 +36,7 @@ pub enum WorldAction {
     Packs,
     /// The world's mods, one card per install.
     Mods,
-    /// Checks, test-loads and adds a .mcpack, .mcaddon, .mcworld or .zip file.
+    /// Checks and adds a .mcpack, .mcaddon, .mcworld or .zip file.
     InstallMod(String),
     /// Adds a library pack, and the packs that come with it, through the same checks as a file.
     InstallLibrary { kind: String, uuid: String, version: String },
@@ -44,6 +44,14 @@ pub enum WorldAction {
     SetMod { card: String, on: bool },
     /// Takes one card's packs out of the world, after a backup.
     UndoMod(String),
+    /// Test-loads one card on a hidden copy of the world and says what Minecraft reports.
+    CheckMod(String),
+    /// Everything people can set on one card, and what they find inside the game.
+    ModSettings(String),
+    /// Saves looks, `(pack uuid, look)`, and values, `(pack uuid, setting, value)`, of one card.
+    SetModSettings { card: String, looks: Vec<(String, String)>, values: Vec<(String, String, Json)> },
+    /// Stacks the world's cards in this order, top first, each within its section.
+    SetPackOrder(Vec<String>),
     /// Puts a library pack (and the packs it needs) into the world and turns it on.
     AddPack { kind: String, uuid: String, version: String },
     SetPack { kind: String, uuid: String, on: bool },
@@ -82,6 +90,12 @@ pub enum WorldAction {
     SetWords(Vec<String>),
     /// The whole list of allowed script modules.
     SetModules(Vec<String>),
+    /// The newest messages of the world's chat, and whether the world tells them.
+    Chat,
+    /// Writes one line to everyone who plays.
+    Say(String),
+    /// Turns on Minecraft's Beta APIs experiment, which the chat needs.
+    TurnOnChat,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,9 +158,8 @@ pub enum Request {
     InstallVersion { version: String },
     /// Saves the person's CurseForge API key (checked first), or removes it.
     StoreKey(Option<String>),
-    /// One page of CurseForge results; `kind` is maps, addons or textures.
-    /// `kind` is a CurseForge class id, or empty for the default; `sort` and `category` may be empty.
-    StoreSearch { kind: String, query: String, page: u32, sort: String, category: String },
+    /// One page of CurseForge results; `section` is mod, texture, shader or map.
+    StoreSearch { section: String, query: String, page: u32, sort: String },
     /// Downloads a CurseForge project: a map becomes a world, packs go into the library.
     /// `world` gets a mod or texture pack; a map becomes a new world and needs none.
     StoreInstall { kind: String, id: String, world: String },
@@ -233,6 +246,9 @@ impl Request {
                     WorldAction::Delete => ("delete", None),
                     WorldAction::Backups => ("backups", None),
                     WorldAction::Metrics => ("metrics", None),
+                    WorldAction::Chat => ("chat", None),
+                    WorldAction::Say(text) => ("say", Some(("text", s(text)))),
+                    WorldAction::TurnOnChat => ("turn_on_chat", None),
                     WorldAction::Settings => ("settings", None),
                     WorldAction::GameRules => ("game_rules", None),
                     WorldAction::SetGameRule { name, value } => {
@@ -267,6 +283,15 @@ impl Request {
                         ("set_mod", Some(("on", Json::Bool(*on))))
                     }
                     WorldAction::UndoMod(card) => ("undo_mod", Some(("card", s(card)))),
+                    WorldAction::CheckMod(card) => ("check_mod", Some(("card", s(card)))),
+                    WorldAction::ModSettings(card) => ("mod_settings", Some(("card", s(card)))),
+                    WorldAction::SetModSettings { card, looks, values } => {
+                        let looks = looks.iter().map(|(pack, look)| obj(vec![("pack", s(pack)), ("look", s(look))])).collect();
+                        let values = values.iter().map(|(pack, name, value)| obj(vec![("pack", s(pack)), ("name", s(name)), ("value", value.clone())])).collect();
+                        fields.extend([("card", s(card)), ("looks", Json::Arr(looks))]);
+                        ("set_mod_settings", Some(("values", Json::Arr(values))))
+                    }
+                    WorldAction::SetPackOrder(cards) => ("set_pack_order", Some(("cards", Json::Arr(cards.iter().map(s).collect())))),
                     WorldAction::InstallLibrary { kind, uuid, version } => {
                         fields.extend([("kind", s(kind)), ("uuid", s(uuid))]);
                         ("install_library", Some(("version", s(version))))
@@ -332,7 +357,7 @@ impl Request {
             Request::InstallVersion { version } => named("install_version", vec![("version", s(version))]),
             Request::FindPlayer { gamertag, account } => named("find_player", vec![("gamertag", s(gamertag)), ("account", opt(account))]),
             Request::StoreKey(key) => named("store_key", vec![("key", opt(key))]),
-            Request::StoreSearch { kind, query, page, sort, category } => named("store_search", vec![("kind", s(kind)), ("query", s(query)), ("page", n(page)), ("sort", s(sort)), ("category", s(category))]),
+            Request::StoreSearch { section, query, page, sort } => named("store_search", vec![("section", s(section)), ("query", s(query)), ("page", n(page)), ("sort", s(sort))]),
             Request::StoreInstall { kind, id, world } => named("store_install", vec![("kind", s(kind)), ("id", s(id)), ("world", s(world))]),
             Request::Shutdown => named("shutdown", vec![]),
         };
@@ -369,6 +394,9 @@ impl Request {
                     "delete" => WorldAction::Delete,
                     "backups" => WorldAction::Backups,
                     "metrics" => WorldAction::Metrics,
+                    "chat" => WorldAction::Chat,
+                    "say" => WorldAction::Say(need("text")?),
+                    "turn_on_chat" => WorldAction::TurnOnChat,
                     "settings" => WorldAction::Settings,
                     "game_rules" => WorldAction::GameRules,
                     "set_game_rule" => WorldAction::SetGameRule { name: need("name")?, value: need("value")? },
@@ -425,6 +453,25 @@ impl Request {
                     "install_mod" => WorldAction::InstallMod(need("path")?),
                     "set_mod" => WorldAction::SetMod { card: need("card")?, on: flag("on")? },
                     "undo_mod" => WorldAction::UndoMod(need("card")?),
+                    "check_mod" => WorldAction::CheckMod(need("card")?),
+                    "mod_settings" => WorldAction::ModSettings(need("card")?),
+                    "set_mod_settings" => {
+                        let list = |key: &str| match json.get(key) {
+                            Some(Json::Arr(items)) => items.clone(),
+                            _ => Vec::new(),
+                        };
+                        let word = |item: &Json, key: &str| item.get(key).and_then(Json::str).map(String::from);
+                        let looks = list("looks").iter().map(|l| Some((word(l, "pack")?, word(l, "look")?))).collect::<Option<Vec<_>>>();
+                        let values = list("values").iter().map(|v| Some((word(v, "pack")?, word(v, "name")?, v.get("value")?.clone()))).collect::<Option<Vec<_>>>();
+                        let (Some(looks), Some(values)) = (looks, values) else {
+                            return Err(Error::Invalid("A look or a value in the request is not complete.".into()));
+                        };
+                        WorldAction::SetModSettings { card: need("card")?, looks, values }
+                    }
+                    "set_pack_order" => match json.get("cards") {
+                        Some(Json::Arr(cards)) => WorldAction::SetPackOrder(cards.iter().filter_map(Json::str).map(String::from).collect()),
+                        _ => return Err(Error::Invalid("The request needs \"cards\".".into())),
+                    },
                     "install_library" => WorldAction::InstallLibrary { kind: need("kind")?, uuid: need("uuid")?, version: need("version")? },
                     "add_pack" => WorldAction::AddPack { kind: need("kind")?, uuid: need("uuid")?, version: need("version")? },
                     "set_pack" => WorldAction::SetPack { kind: need("kind")?, uuid: need("uuid")?, on: flag("on")? },
@@ -451,7 +498,7 @@ impl Request {
             "online_versions" => Request::OnlineVersions,
             "library" => Request::Library,
             "store_key" => Request::StoreKey(text("key")),
-            "store_search" => Request::StoreSearch { kind: text("kind").unwrap_or_default(), query: text("query").unwrap_or_default(), page: json.get("page").map(|p| p.to_string()).and_then(|p| p.parse().ok()).unwrap_or(0), sort: text("sort").unwrap_or_default(), category: text("category").unwrap_or_default() },
+            "store_search" => Request::StoreSearch { section: text("section").unwrap_or_default(), query: text("query").unwrap_or_default(), page: json.get("page").map(|p| p.to_string()).and_then(|p| p.parse().ok()).unwrap_or(0), sort: text("sort").unwrap_or_default() },
             "store_install" => Request::StoreInstall { kind: need("kind")?, id: need("id")?, world: text("world").unwrap_or_default() },
             "world_setup" => Request::WorldSetup,
             "network_check" => Request::NetworkCheck,

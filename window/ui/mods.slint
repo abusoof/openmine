@@ -1,0 +1,476 @@
+// The Mods tab: what stands in the world, section by section, and the order of it.
+
+import { Theme, Icons } from "theme.slint";
+import { App, Mods, ModView, SectionView, InstallView } from "models.slint";
+import { Words, Small, Para, H2, Icon, Spinner, Picture, Btn, IconBtn, Look, Switch, Card, Row, Note, Empty, Tag, Tip, Gap, Dashes, Press } from "widgets.slint";
+
+component Arrow inherits Rectangle {
+    in property <image> icon;
+    in property <string> tip;
+    in property <bool> enabled;
+    callback clicked();
+
+    width: 28px;
+    height: 18px;
+    border-radius: 6px;
+    background: press.has-hover ? Theme.card-2 : transparent;
+    opacity: root.enabled ? 1 : 0.25;
+    forward-focus: press;
+
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Icon {
+        side: 16px;
+        source: root.icon;
+        ink: press.has-hover ? Theme.text : Theme.muted;
+    }
+
+    press := Press {
+        width: 100%;
+        height: 100%;
+        corner: 6px;
+        enabled: root.enabled;
+        tip: root.tip;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component ModRow inherits Rectangle {
+    in property <ModView> mod;
+    in property <string> kind; // its section
+    in property <image> glyph;
+    in property <bool> many; // it is not alone in its section
+    in property <length> top; // where its section's list starts, in the window
+    callback near(y: length); // dragged at this height of the window
+
+    background: root.mod.moving ? Theme.card-2 : Theme.card;
+    border-width: 1px;
+    border-color: root.mod.moving ? Theme.green : Theme.line;
+    border-radius: 10px;
+    drop-shadow-blur: root.mod.moving ? 32px : 0px;
+    drop-shadow-offset-y: root.mod.moving ? 12px : 0px;
+    drop-shadow-color: root.mod.moving ? Theme.shadow : transparent;
+
+    // It is dragged by its number and its picture. The arrows stand above this.
+    if root.many: Rectangle {
+        x: 9px;
+        width: 80px;
+        height: 50px;
+
+        grip := TouchArea {
+            property <length> at: self.absolute-position.y + self.mouse-y;
+
+            mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    Mods.drag-start(root.kind, root.mod.id);
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    Mods.drag-end();
+                }
+            }
+            moved => {
+                let y = self.at;
+                root.near(y); // the page may scroll under it
+                Mods.drag-move(y - root.top);
+            }
+        }
+
+        Tooltip {
+            Tip {
+                text: "Drag it. When two change the same thing, the higher one wins.";
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        if root.many: Rectangle {
+            width: 20px;
+            height: 40px;
+
+            up := Arrow {
+                x: -4px;
+                y: -5px;
+                icon: Icons.up;
+                tip: "Move up";
+                enabled: root.mod.number > 1;
+                clicked => {
+                    Mods.move(root.kind, root.mod.id, -1);
+                    if !self.enabled {
+                        down.focus();
+                    }
+                }
+            }
+
+            Words {
+                y: 13px;
+                height: 14px;
+                text: root.mod.number;
+                color: Theme.muted;
+                font-size: 12.5px;
+                font-weight: 700;
+            }
+
+            down := Arrow {
+                x: -4px;
+                y: 27px;
+                icon: Icons.down;
+                tip: "Move down";
+                enabled: !root.mod.last;
+                clicked => {
+                    Mods.move(root.kind, root.mod.id, 1);
+                    if !self.enabled {
+                        up.focus();
+                    }
+                }
+            }
+        }
+
+        Picture {
+            source: root.mod.picture;
+            has: root.mod.has-picture;
+            icon: root.glyph;
+            ink: root.kind == "mod" ? Theme.green : Theme.muted;
+            opacity: root.mod.on ? 1 : 0.5;
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            height: words.preferred-height;
+
+            words := VerticalLayout {
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+
+                    Words {
+                        text: root.mod.title;
+                        font-weight: 600;
+                        overflow: elide;
+                        opacity: root.mod.on ? 1 : 0.5;
+                    }
+
+                    if root.mod.tag != "": Tag {
+                        kind: root.mod.tag;
+                        opacity: root.mod.on ? 1 : 0.5;
+                    }
+                }
+
+                if root.mod.about != "": Small {
+                    text: root.mod.about;
+                    overflow: elide;
+                }
+
+                if root.mod.covered != "": Small {
+                    text: root.mod.covered;
+                    color: Theme.amber;
+                    overflow: elide;
+                }
+
+                for note in root.mod.notes: Small {
+                    text: note;
+                    color: Theme.amber;
+                    overflow: elide;
+                }
+            }
+
+            if root.mod.tip != "": Tooltip {
+                Tip {
+                    text: root.mod.tip;
+                }
+            }
+        }
+
+        if root.kind == "mod": Btn {
+            text: "Check";
+            icon: Icons.shield;
+            small: true;
+            key: "check " + root.mod.id;
+            tip: "Try it on a hidden copy of the world";
+            clicked => {
+                Mods.check(root.mod.id);
+            }
+        }
+
+        if root.mod.has-settings: Btn {
+            width: 98px;
+            text: "Settings";
+            icon: Icons.sliders;
+            small: true;
+            key: "mod settings " + root.mod.id;
+            clicked => {
+                Mods.open-settings(root.mod.id);
+            }
+        }
+
+        if !root.mod.has-settings: Small {
+            width: 98px;
+            horizontal-alignment: center;
+            text: "No settings";
+            color: Theme.faint;
+        }
+
+        Switch {
+            checked: root.mod.on;
+            key: "mod on " + root.mod.id;
+            tip: root.mod.on ? "Turn off" : "Turn on";
+            label: root.mod.title;
+            toggled(on) => {
+                Mods.switch(root.mod.id, on);
+            }
+        }
+
+        IconBtn {
+            icon: Icons.trash;
+            danger: true;
+            key: "remove " + root.mod.id;
+            tip: "Remove";
+            clicked => {
+                Mods.remove(root.mod.id);
+            }
+        }
+    }
+
+}
+
+component InstallRow inherits Rectangle {
+    in property <InstallView> install;
+    property <bool> failed: root.install.state == "failed";
+
+    vertical-stretch: 0;
+    background: Theme.card;
+    border-width: root.failed ? 1px : 0px;
+    border-color: #f0605a73;
+    border-radius: 10px;
+
+    if !root.failed: Dashes {
+        width: 100%;
+        height: 100%;
+    }
+
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        if root.install.state == "running": Rectangle {
+            width: 40px;
+            height: 40px;
+            border-radius: 9px;
+            background: Theme.card-2;
+
+            Spinner {
+                ink: Theme.muted;
+            }
+        }
+
+        if root.install.state != "running": Picture {
+            icon: root.failed ? Icons.warn : Icons.box;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            Words {
+                text: root.install.name;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            Small {
+                text: root.install.words;
+                color: root.failed ? Theme.red : Theme.muted;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.install.open != "": Btn {
+            text: "Open page";
+            icon: Icons.external;
+            small: true;
+            clicked => {
+                App.open-url(root.install.open);
+            }
+        }
+
+        if root.failed: IconBtn {
+            icon: Icons.cross;
+            tip: "Dismiss";
+            clicked => {
+                Mods.dismiss(root.install.key);
+            }
+        }
+    }
+}
+
+component Section inherits VerticalLayout {
+    in property <SectionView> section;
+    property <image> glyph: root.section.word == "mod" ? Icons.box : root.section.word == "texture" ? Icons.brush : Icons.sun;
+    callback near(y: length);
+
+    padding-top: 22px;
+    spacing: 8px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        cross-axis-alignment: center;
+
+        Icon {
+            source: root.glyph;
+            ink: Theme.muted;
+        }
+
+        Words {
+            text: root.section.name;
+            font-size: 15px;
+            font-weight: 650;
+        }
+
+        Small {
+            horizontal-stretch: 1;
+            text: root.section.about;
+            overflow: elide;
+        }
+
+        if root.section.mixed: Btn {
+            text: "Best order";
+            small: true;
+            tip: "New shapes on top, then pictures, and what changes the light too at the bottom";
+            clicked => {
+                Mods.best-order(root.section.word);
+            }
+        }
+    }
+
+    list := Rectangle {
+        height: root.section.height;
+
+        for mod in root.section.mods: ModRow {
+            x: 0;
+            y: mod.y;
+            width: 100%;
+            height: mod.height;
+            mod: mod;
+            kind: root.section.word;
+            glyph: root.glyph;
+            many: root.section.many;
+            top: list.absolute-position.y;
+            near(y) => {
+                root.near(y);
+            }
+
+            animate y {
+                duration: 140ms;
+                easing: ease-out;
+            }
+        }
+    }
+}
+
+export component ModsTab inherits VerticalLayout {
+    callback near(y: length); // a mod is dragged at this height of the window
+
+    alignment: start;
+
+    HorizontalLayout {
+        spacing: 12px;
+        cross-axis-alignment: end;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            H2 {
+                text: "Mods and packs";
+            }
+
+            Words {
+                text: Mods.count > 0 ? Mods.count + " in this world" : "They change how the world plays and looks.";
+                color: Theme.muted;
+            }
+        }
+
+        if !Mods.empty: Btn {
+            text: "Add mods";
+            icon: Icons.plus;
+            look: Look.primary;
+            clicked => {
+                Mods.add();
+            }
+        }
+    }
+
+    for problem in Mods.problems: VerticalLayout {
+        padding-top: 10px;
+
+        Note {
+            text: problem;
+        }
+    }
+
+    if Mods.installs.length > 0: VerticalLayout {
+        padding-top: 12px;
+        spacing: 8px;
+
+        for install in Mods.installs: InstallRow {
+            install: install;
+        }
+    }
+
+    for section in Mods.sections: Section {
+        section: section;
+        near(y) => {
+            root.near(y);
+        }
+    }
+
+    if Mods.empty: Empty {
+        icon: Icons.box;
+        text: "No mods in this world yet.";
+
+        Btn {
+            text: "Add mods";
+            icon: Icons.plus;
+            look: Look.primary;
+            clicked => {
+                Mods.add();
+            }
+        }
+    }
+
+    Gap {
+        size: 18px;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        cross-axis-alignment: center;
+
+        Icon {
+            side: 15px;
+            source: Icons.file;
+            ink: Theme.faint;
+        }
+
+        Small {
+            text: "Tip: drop a .mcpack, .mcaddon or .zip file on this window to add it here.";
+            color: Theme.faint;
+        }
+    }
+}

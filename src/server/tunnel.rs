@@ -102,7 +102,7 @@ mod tests {
     fn apply_writes_ip_and_public_port_first() {
         let mut p = props();
         let tunnel = parse_tunnel("ab-example.tun.ply.gg:40123").unwrap();
-        assert!(apply(&mut p, Ipv4Addr::new(147, 185, 221, 215), &tunnel, 19132));
+        assert!(apply(&mut p, Ipv4Addr::new(203, 0, 113, 10), &tunnel, 19132));
         assert_eq!(p.get("server-public-ip"), Some("203.0.113.10"));
         assert_eq!(p.get("server-udp-ports"), Some("40123:19132"));
     }
@@ -121,14 +121,14 @@ mod tests {
         let tunnel = parse_tunnel("h.ply.gg:5").unwrap();
         let down = |_: &Tunnel| Err(Error::Net("no DNS".into()));
         let kept = current_ip(&tunnel, Some("203.0.113.10"), &down);
-        assert_eq!(kept.ip, Some(Ipv4Addr::new(147, 185, 221, 215)));
+        assert_eq!(kept.ip, Some(Ipv4Addr::new(203, 0, 113, 10)));
         assert!(kept.note.unwrap().contains("last known"));
         let none = current_ip(&tunnel, None, &down);
         assert_eq!(none.ip, None);
         assert!(none.note.unwrap().contains("cannot join"));
-        let up = |_: &Tunnel| Ok(Ipv4Addr::new(147, 185, 221, 9));
+        let up = |_: &Tunnel| Ok(Ipv4Addr::new(203, 0, 113, 20));
         let moved = current_ip(&tunnel, Some("203.0.113.10"), &up);
-        assert_eq!(moved.ip, Some(Ipv4Addr::new(147, 185, 221, 9)));
+        assert_eq!(moved.ip, Some(Ipv4Addr::new(203, 0, 113, 20)));
         assert!(moved.note.unwrap().contains("203.0.113.10"));
         assert_eq!(current_ip(&tunnel, Some("203.0.113.20"), &up).note, None, "no change, nothing to say");
     }

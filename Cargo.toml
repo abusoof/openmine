@@ -1,6 +1,6 @@
 [package]
 name = "one-click-24"
-version = "0.2.6"
+version = "0.4.5"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Runs Minecraft Bedrock servers that friends join from the Xbox friends list"
@@ -8,7 +8,13 @@ description = "Runs Minecraft Bedrock servers that friends join from the Xbox fr
 [lib]
 name = "oc24"
 
+# The engine, the bot and oc24cli stay `std` only. The window (`window/`, which builds
+# oc24.exe) uses Slint; the owner asked for it on 2026-12-23.
 [dependencies]
+
+[workspace]
+members = ["window"]
+default-members = [".", "window"]
 
 [profile.release]
 opt-level = 3

@@ -1,0 +1,333 @@
+// The Settings tab of a world.
+
+import { Theme, Icons } from "theme.slint";
+import { WorldSettings, FieldView } from "models.slint";
+import { Words, Small, Para, WorldPicture, Btn, Look, Switch, LineInput, NumberInput, Select, Field, FieldList, Group, Fold, FoldBody, Buttons, SaveBar } from "widgets.slint";
+
+component FoldFields inherits VerticalLayout {
+    in property <string> heading;
+    in property <string> note;
+    in property <[FieldView]> fields;
+
+    head := Fold {
+        heading: root.heading;
+        note: root.note;
+    }
+
+    if head.open: FoldBody {
+        FieldList {
+            fields: root.fields;
+            edited(key, value) => {
+                WorldSettings.edited(key, value);
+            }
+        }
+    }
+}
+
+export component WorldSettingsTab inherits VerticalLayout {
+    property <length> top-edge: self.absolute-position.y;
+
+    alignment: start;
+
+    // What most people change stays open; the rest folds away until someone wants it.
+    Group {
+        heading: "World";
+
+        Field {
+            label: "Name";
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                LineInput {
+                    width: 260px;
+                    text <=> WorldSettings.name;
+                    enabled: WorldSettings.stopped;
+                    accepted => {
+                        WorldSettings.rename();
+                    }
+                }
+
+                Btn {
+                    text: "Rename";
+                    enabled: WorldSettings.stopped;
+                    key: "rename";
+                    clicked => {
+                        WorldSettings.rename();
+                    }
+                }
+            }
+        }
+
+        Field {
+            label: "Picture";
+            note: "Friends see it in their friends list.";
+
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                WorldPicture {
+                    side: 40px;
+                    source: WorldSettings.picture;
+                    has: WorldSettings.has-picture;
+                }
+
+                Btn {
+                    text: "Change…";
+                    icon: Icons.picture;
+                    key: "picture";
+                    clicked => {
+                        WorldSettings.change-picture();
+                    }
+                }
+            }
+        }
+
+        Field {
+            label: "Server version";
+            note: WorldSettings.version;
+
+            if WorldSettings.newer.length > 0: HorizontalLayout {
+                spacing: 8px;
+
+                Select {
+                    options: WorldSettings.newer;
+                    index: WorldSettings.newer-index;
+                    picked(index) => {
+                        WorldSettings.newer-index = index;
+                    }
+                }
+
+                Btn {
+                    text: "Move to it";
+                    enabled: WorldSettings.stopped;
+                    key: "version";
+                    clicked => {
+                        WorldSettings.move-version();
+                    }
+                }
+            }
+
+            if WorldSettings.newer.length == 0: Small {
+                text: "The newest on this PC";
+            }
+        }
+
+        Field {
+            label: "Xbox account";
+            note: "Friends of this account see the world in their friends list.";
+            last: WorldSettings.stopped;
+
+            Select {
+                options: WorldSettings.accounts;
+                index: WorldSettings.account;
+                enabled: WorldSettings.stopped;
+                key: "account";
+                picked(index) => {
+                    WorldSettings.pick-account(index);
+                }
+            }
+        }
+
+        if !WorldSettings.stopped: VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+
+            Small {
+                text: "Stop the world to rename it or change its version or account.";
+            }
+        }
+    }
+
+    Group {
+        heading: "Game";
+
+        FieldList {
+            fields: WorldSettings.game;
+            edited(key, value) => {
+                WorldSettings.edited(key, value);
+            }
+        }
+    }
+
+    Group {
+        heading: "Who can join";
+
+        FieldList {
+            fields: WorldSettings.who;
+            edited(key, value) => {
+                WorldSettings.edited(key, value);
+            }
+        }
+    }
+
+    Group {
+        heading: "Network";
+
+        Field {
+            label: "Playit tunnel";
+            note: "Only when your internet has no real public address (CGNAT). Like name.ply.gg:12345";
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                LineInput {
+                    width: 260px;
+                    text <=> WorldSettings.tunnel;
+                    placeholder: "No tunnel";
+                    accepted => {
+                        WorldSettings.save-tunnel();
+                    }
+                }
+
+                Btn {
+                    text: "Save";
+                    key: "tunnel";
+                    clicked => {
+                        WorldSettings.save-tunnel();
+                    }
+                }
+            }
+        }
+
+        Buttons {
+            padding-bottom: 14px;
+
+            Btn {
+                text: "Fix join problems";
+                icon: Icons.search;
+                key: "diagnose";
+                clicked => {
+                    WorldSettings.diagnose();
+                }
+            }
+
+            Btn {
+                text: "Let friends through the firewall";
+                icon: Icons.shield;
+                key: "firewall";
+                clicked => {
+                    WorldSettings.firewall();
+                }
+            }
+
+            Btn {
+                text: "Open the port on the router";
+                icon: Icons.globe;
+                key: "ports";
+                clicked => {
+                    WorldSettings.ports();
+                }
+            }
+        }
+    }
+
+    FoldFields {
+        heading: "Performance";
+        note: "Lower distances help a weak PC.";
+        fields: WorldSettings.performance;
+    }
+
+    if WorldSettings.chat.length > 0: FoldFields {
+        heading: "Chat";
+        fields: WorldSettings.chat;
+    }
+
+    rules := Fold {
+        heading: "Game rules";
+        note: "A change here is saved at once.";
+    }
+
+    if rules.open: FoldBody {
+        if WorldSettings.rules.length == 0: VerticalLayout {
+            padding-top: 12px;
+            padding-bottom: 6px;
+
+            Para {
+                text: "This world has no game rules saved yet. Start it once.";
+            }
+        }
+
+        for rule[index] in WorldSettings.rules: Field {
+            label: rule.label;
+            tip: rule.name;
+            last: index == WorldSettings.rules.length - 1;
+
+            if rule.is-switch: Switch {
+                checked: rule.value == "true";
+                key: "rule " + rule.name;
+                label: rule.label;
+                toggled(on) => {
+                    WorldSettings.set-rule(rule.name, on ? "true" : "false");
+                }
+            }
+
+            if !rule.is-switch: NumberInput {
+                text <=> rule.value;
+                left(text) => {
+                    WorldSettings.set-rule(rule.name, text);
+                }
+            }
+        }
+    }
+
+    FoldFields {
+        heading: "Advanced";
+        fields: WorldSettings.advanced;
+    }
+
+    Group {
+        heading: "Copy, export or delete";
+
+        Buttons {
+            padding-bottom: 14px;
+
+            Btn {
+                text: "Make a copy";
+                icon: Icons.copy;
+                key: "copy";
+                clicked => {
+                    WorldSettings.make-copy();
+                }
+            }
+
+            Btn {
+                text: "Export as .mcworld";
+                icon: Icons.download;
+                key: "export";
+                clicked => {
+                    WorldSettings.save-file();
+                }
+            }
+
+            Btn {
+                text: "Delete world";
+                icon: Icons.trash;
+                look: Look.danger;
+                enabled: WorldSettings.stopped;
+                key: "delete";
+                clicked => {
+                    WorldSettings.delete();
+                }
+            }
+
+            if !WorldSettings.stopped: Small {
+                text: "Stop the world to delete it.";
+            }
+        }
+    }
+
+    if WorldSettings.dirty: SaveBar {
+        text: "You changed some settings.";
+        key: "save settings";
+        gap: 0px;
+        ceiling: root.top-edge;
+        save => {
+            WorldSettings.save();
+        }
+        discard => {
+            WorldSettings.discard();
+        }
+    }
+}

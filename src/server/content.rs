@@ -5,8 +5,10 @@
 //! is not one of them is refused with the reason, before the world is touched.
 
 use crate::error::{Error, Result};
-use crate::json::Json;
-use crate::server::packs::{Kind, Pack, manifests, parse_version, read_pack, strip_comments, unpack_inner};
+use crate::json::{Json, n};
+use crate::server::looks::{Contents, Sort};
+use crate::server::packs::{Kind, Pack, manifests, parse_version, plain, read_pack, strip_comments, unpack_inner};
+use crate::server::seen::{listed, recall};
 use std::path::{Path, PathBuf};
 
 /// The classes a server can use.
@@ -17,10 +19,8 @@ pub enum Class {
     /// A behavior pack with scripts. `beta`: it uses a beta script module, so the world needs
     /// the Beta APIs experiment, and a server update may break it.
     BehaviorScript { beta: bool },
-    /// Textures, sounds and models.
-    Resource,
-    /// A resource pack made for Vibrant Visuals (`pbr`).
-    ResourceVibrant,
+    /// A resource pack, sorted by what it changes: how things look, or only the light.
+    Resource(Sort),
 }
 
 /// Why a pack cannot go into a world.
@@ -104,25 +104,6 @@ fn has_legacy_shader(dir: &Path, depth: u32) -> bool {
     })
 }
 
-/// Whether `dir` holds Vibrant Visuals content: lighting, atmosphere or PBR texture sets. A pack
-/// that only declares `pbr` support, without any of these, is an ordinary texture pack.
-fn has_vibrant_content(dir: &Path) -> bool {
-    const FOLDERS: [&str; 7] = ["atmospherics", "color_grading", "lighting", "local_lighting", "point_lights", "water", "shadows"];
-    FOLDERS.iter().any(|f| dir.join(f).is_dir()) || has_texture_set(dir, 5)
-}
-
-fn has_texture_set(dir: &Path, depth: u32) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
-    entries.flatten().any(|e| {
-        let path = e.path();
-        if path.is_dir() {
-            depth > 0 && has_texture_set(&path, depth - 1)
-        } else {
-            e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".texture_set.json")
-        }
-    })
-}
-
 /// Marketplace packs carry a `contents.json` that is encrypted, so it does not read as JSON.
 fn is_encrypted(dir: &Path) -> bool {
     match std::fs::read(dir.join("contents.json")) {
@@ -192,8 +173,7 @@ pub fn classify(dir: &Path, server: Option<[u32; 3]>) -> Candidate {
         (true, false) => Ok(Class::BehaviorData),
         (false, true) if capabilities.iter().any(|c| c == "raytraced") => Err(Refusal::Raytraced),
         (false, true) if has_legacy_shader(dir, 4) => Err(Refusal::LegacyShader),
-        (false, true) if has_vibrant_content(dir) => Ok(Class::ResourceVibrant),
-        (false, true) => Ok(Class::Resource),
+        (false, true) => Ok(Class::Resource(Contents::read(&pack).nature(pack.default_look().map(|look| look.folder.as_str())).sort)),
         _ => Err(Refusal::Unknown),
     };
     match class {
@@ -239,7 +219,7 @@ pub fn inspect(source: &Path, scratch: &Path, server: Option<[u32; 3]>) -> Resul
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
     pub packs: Vec<Pack>,
-    /// What the card says it is: `mod`, `texture` or `vibrant`.
+    /// Where the world page shows it: `mod`, `texture` or `shader`.
     pub kind: &'static str,
     pub beta: bool,
     pub modules: Vec<String>,
@@ -281,10 +261,10 @@ pub fn plan(found: &[Candidate], in_world: &[String]) -> Result<Plan> {
     let classes: Vec<Class> = accepted.iter().filter_map(|c| c.class.clone().ok()).collect();
     let kind = if packs.iter().any(|p| p.kind == Kind::Behavior) {
         "mod"
-    } else if classes.iter().all(|c| *c == Class::ResourceVibrant) {
-        "vibrant"
+    } else if classes.iter().all(|c| *c == Class::Resource(Sort::Shader)) {
+        Sort::Shader.word()
     } else {
-        "texture"
+        Sort::Texture.word()
     };
     let mut modules: Vec<String> = accepted.iter().flat_map(|c| c.modules.clone()).collect();
     modules.sort();
@@ -305,17 +285,53 @@ fn folder_uuid(dir: &Path) -> Option<String> {
     json.get("header")?.get("uuid")?.str().map(str::to_ascii_lowercase)
 }
 
-/// A short name for the card: the mod's own name without "BP", "RP", "Behavior Pack" and such.
+/// How many blocks of its own the behavior pack brings. Where they stand in a world, they turn
+/// into unknown blocks when the pack goes.
+pub fn own_blocks(pack: &Pack) -> usize {
+    let files = listed(&pack.folder.join("blocks")).unwrap_or_default();
+    if files.is_empty() {
+        return 0;
+    }
+    let count = recall("blocks", &pack.key(), &files, || {
+        let texts: Vec<_> = files.iter().map(|file| std::fs::read(&file.path)).collect();
+        let own = texts.iter().flatten().filter(|text| block_name(&String::from_utf8_lossy(text)).is_some_and(|name| !name.starts_with("minecraft:")));
+        (n(own.count()), texts.iter().all(|text| text.is_ok()))
+    });
+    count.i64().and_then(|count| usize::try_from(count).ok()).unwrap_or(0)
+}
+
+/// The name a block file gives its block, like `gbl:bushy_oak_leaves`. Found without parsing the
+/// JSON: these files can be long, and the name stands near the top.
+fn block_name(text: &str) -> Option<String> {
+    let rest = &text[text.find("\"minecraft:block\"")?..];
+    let rest = rest[rest.find("\"identifier\"")? + "\"identifier\"".len()..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    Some(rest[..rest.find('"')?].to_string())
+}
+
+/// Whether a mod is a texture pack at heart, as far as its files tell: all its behavior packs
+/// bring is blocks, to give the game's own ones another look. A mod with things to craft, to
+/// hold or to meet is more than that.
+pub fn is_texture_mod(packs: &[&Pack]) -> bool {
+    const PLAY: [&str; 10] = ["recipes", "items", "entities", "functions", "trading", "spawn_rules", "structures", "dimensions", "features", "biomes"];
+    let behavior = || packs.iter().filter(|p| p.kind == Kind::Behavior);
+    packs.iter().any(|p| p.kind == Kind::Resource) && behavior().any(|p| own_blocks(p) > 0) && !behavior().any(|p| PLAY.iter().any(|folder| p.folder.join(folder).is_dir()))
+}
+
+/// A short name for the card of these packs.
 pub fn title_of(packs: &[Pack]) -> String {
-    let first = packs.iter().find(|p| p.kind == Kind::Behavior).or(packs.first());
-    let Some(first) = first else { return "Mod".into() };
+    packs.iter().find(|p| p.kind == Kind::Behavior).or(packs.first()).map_or_else(|| "Mod".into(), |first| short_title(&first.name))
+}
+
+/// The mod's own name, without color codes and without "BP", "RP", "Behavior Pack" and such.
+pub fn short_title(full: &str) -> String {
+    let full = plain(full);
     let cut: &[&str] = &[" - BP", " - RP", " BP", " RP", " Behavior Pack", " Resource Pack", " Behaviour Pack", " [BP]", " [RP]", " (BP)", " (RP)"];
-    let mut name = first.name.trim().to_string();
+    let mut name = full.clone();
     for tail in cut {
         if name.to_ascii_lowercase().ends_with(&tail.to_ascii_lowercase()) {
             name.truncate(name.len() - tail.len());
         }
     }
     let name = name.trim().trim_end_matches(['-', ':']).trim().to_string();
-    if name.is_empty() { first.name.clone() } else { name }
+    if name.is_empty() { full } else { name }
 }

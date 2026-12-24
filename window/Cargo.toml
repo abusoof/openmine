@@ -1,0 +1,20 @@
+[package]
+name = "oc24-window"
+version = "0.4.5"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "The One Click 24 window, drawn with Slint, over the engine's pipe"
+publish = false
+
+# oc24.exe: the window, the engine (--engine) and the elevated helper (--admin).
+[[bin]]
+name = "oc24"
+path = "src/main.rs"
+
+[dependencies]
+one-click-24 = { path = ".." }
+# ~1.19: winit access (dark title bar, dropped files) may change in a minor release.
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
+
+[build-dependencies]
+slint-build = "~1.19"

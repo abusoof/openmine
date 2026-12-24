@@ -2,9 +2,9 @@
 pub mod clipboard;
 pub mod com;
 pub mod crypto;
-pub mod d2d;
-pub mod dwrite;
 pub mod elevate;
+pub mod focus;
+pub mod frame;
 pub mod fs;
 pub mod pick;
 pub mod pipe;
@@ -18,7 +18,6 @@ pub mod shell;
 pub mod time;
 pub mod tray;
 pub mod websocket;
-pub mod window;
 pub mod wic;
 
 /// UTF-16 with the closing zero that Windows expects.

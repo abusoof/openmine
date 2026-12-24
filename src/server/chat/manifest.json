@@ -1,0 +1,25 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "One Click 24 Chat",
+    "description": "Shows the chat of this world in One Click 24.",
+    "uuid": "3c7a1f52-9d0e-4b6b-8a47-5e21c0d9f416",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 21, 0]
+  },
+  "modules": [
+    {
+      "type": "script",
+      "language": "javascript",
+      "uuid": "a4e0d8b7-1f36-4c92-b5da-7c38e6f1a209",
+      "version": [1, 0, 0],
+      "entry": "scripts/main.js"
+    }
+  ],
+  "dependencies": [
+    {
+      "module_name": "@minecraft/server",
+      "version": "beta"
+    }
+  ]
+}

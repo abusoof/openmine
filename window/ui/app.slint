@@ -1,0 +1,305 @@
+// One Click 24: the window. The bar at the top, one page under it, and over them the open dialog,
+// the short messages and the sign that files can be dropped.
+
+import { Theme, Icons } from "theme.slint";
+import { App, Sheet, Confirm, Ask, WorldForm, Findings, SignIn, BotForm, Home, World, Mods, ModSettings, Browser, Players, WorldSettings, Backups, Console, Chat, Settings, ToastView } from "models.slint";
+import { Words, Icon, Spinner, Dot, Press, Dashes } from "widgets.slint";
+import { HomePage, DownPage } from "home.slint";
+import { WorldPage } from "world.slint";
+import { SettingsPage } from "settings.slint";
+import { ConfirmSheet, AskSheet, AddWorldSheet, WorldFormSheet, FindingsSheet, SignInSheet, BotSheet } from "sheets.slint";
+import { ModSettingsSheet, BrowserSheet } from "browser.slint";
+
+export { Theme, App, Sheet, Confirm, Ask, WorldForm, Findings, SignIn, BotForm, Home, World, Mods, ModSettings, Browser, Players, WorldSettings, Backups, Console, Chat, Settings }
+
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+
+    min-width: words.preferred-width + 28px;
+    height: 36.3px;
+    border-radius: 8px;
+    horizontal-stretch: 0;
+    background: root.on ? Theme.card-2 : press.has-hover ? Theme.card : transparent;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    words := Words {
+        text: root.text;
+        color: root.on || press.has-hover ? Theme.text : Theme.muted;
+        font-weight: 600;
+    }
+
+    press := Press {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component Bar inherits Rectangle {
+    height: 56px;
+    vertical-stretch: 0;
+    background: Theme.panel;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 28px;
+        cross-axis-alignment: center;
+
+        HorizontalLayout {
+            spacing: 10px;
+            cross-axis-alignment: center;
+
+            Image {
+                width: 30px;
+                height: 30px;
+                source: @image-url("logo.png");
+                image-rendering: pixelated;
+                accessible-role: none;
+            }
+
+            Words {
+                text: "One Click 24";
+                font-family: "Pixelify Sans";
+                font-size: 19px;
+                letter-spacing: 0.4px;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+
+            NavItem {
+                text: "Worlds";
+                on: App.up && App.page != "settings";
+                clicked => {
+                    App.go-home();
+                }
+            }
+
+            NavItem {
+                text: "Settings";
+                on: App.up && App.page == "settings";
+                clicked => {
+                    App.go-settings();
+                }
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            cross-axis-alignment: center;
+
+            if App.adding > 0: Spinner {
+                ink: Theme.muted;
+            }
+
+            if App.adding > 0: Words {
+                text: "Adding " + App.adding + "…";
+                color: Theme.muted;
+                font-size: 13px;
+            }
+
+            if App.adding > 0: Words {
+                text: "·";
+                color: Theme.muted;
+                font-size: 13px;
+            }
+
+            if App.up || (App.known && !App.starting): Dot {
+                kind: App.up ? "green" : "red";
+            }
+
+            if !App.up && App.starting: Spinner {
+                ink: Theme.muted;
+            }
+
+            if App.known: Words {
+                text: App.up ? "Engine running" : App.starting ? "Starting the engine…" : "Engine stopped";
+                color: Theme.muted;
+                font-size: 13px;
+            }
+        }
+    }
+}
+
+component ToastCard inherits Rectangle {
+    in property <ToastView> toast;
+    property <float> risen;
+
+    opacity: root.risen;
+    init => {
+        self.risen = 1;
+    }
+
+    animate risen {
+        duration: 180ms;
+        easing: ease-out;
+    }
+
+    HorizontalLayout { // moves up a little while it appears
+        padding-top: 8px * (1 - root.risen);
+
+        Rectangle {
+            background: Theme.card-2;
+            border-width: 1px;
+            border-color: root.toast.kind == "error" ? #f0605a8c : Theme.line-2;
+            border-radius: 10px;
+            drop-shadow-color: Theme.shadow;
+            drop-shadow-blur: 32px;
+            drop-shadow-offset-y: 12px;
+
+            HorizontalLayout {
+                padding-left: 15px;
+                padding-right: 15px;
+                padding-top: 13px;
+                padding-bottom: 13px;
+                spacing: 10px;
+
+                VerticalLayout {
+                    alignment: start;
+
+                    Icon {
+                        source: root.toast.kind == "ok" ? Icons.check : Icons.warn;
+                        ink: root.toast.kind == "ok" ? Theme.green : root.toast.kind == "warn" ? Theme.amber : Theme.red;
+                    }
+                }
+
+                Words {
+                    horizontal-stretch: 1;
+                    text: root.toast.text;
+                    wrap: word-wrap;
+                }
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    App.drop-toast(root.toast.id);
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "One Click 24";
+    background: Theme.bg;
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+    preferred-width: 1180px;
+    preferred-height: 780px;
+    min-width: 880px;
+    min-height: 600px;
+
+    init => {
+        App.window-width = self.width;
+        App.window-height = self.height;
+    }
+    changed width => {
+        App.window-width = self.width;
+    }
+    changed height => {
+        App.window-height = self.height;
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape && App.sheet != Sheet.none {
+                App.close-sheet();
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            Bar { }
+
+            Rectangle {
+                vertical-stretch: 1;
+
+                if App.known && !App.up: DownPage { }
+                if App.up && App.page == "home": HomePage { }
+                if App.up && App.page == "world": WorldPage { }
+                if App.up && App.page == "settings": SettingsPage { }
+            }
+        }
+
+        if App.sheet != Sheet.none: Rectangle {
+            background: #0000008c;
+
+            TouchArea {
+                clicked => {
+                    App.close-sheet();
+                }
+            }
+
+            if App.sheet == Sheet.confirm: ConfirmSheet { }
+            if App.sheet == Sheet.ask: AskSheet { }
+            if App.sheet == Sheet.add-world: AddWorldSheet { }
+            if App.sheet == Sheet.world-form: WorldFormSheet { }
+            if App.sheet == Sheet.mod-settings: ModSettingsSheet { }
+            if App.sheet == Sheet.browser: BrowserSheet { }
+            if App.sheet == Sheet.sign-in: SignInSheet { }
+            if App.sheet == Sheet.bot-settings: BotSheet { }
+            if App.sheet == Sheet.findings: FindingsSheet { }
+        }
+
+        toasts := VerticalLayout {
+            x: parent.width - self.width - 18px;
+            y: parent.height - self.height - 18px;
+            width: min(440px, self.preferred-width);
+            height: self.preferred-height;
+            spacing: 8px;
+
+            for toast in App.toasts: ToastCard {
+                toast: toast;
+            }
+        }
+
+        if App.dropping: Rectangle {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            height: parent.height - 24px;
+            border-radius: 16px;
+            background: #111315cc;
+
+            Dashes {
+                width: 100%;
+                height: 100%;
+                corner: 16px;
+                stroke: Theme.green;
+                stroke-width: 2px;
+            }
+
+            Words {
+                text: "Drop to add";
+                color: Theme.green;
+                font-size: 22px;
+                font-weight: 700;
+            }
+        }
+    }
+}

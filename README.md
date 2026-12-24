@@ -13,9 +13,10 @@
 - Downloads and runs the official **Minecraft Bedrock Dedicated Server** for you.
 - Signs a second Xbox account in as a small bot, so your world shows up in your friends' **Friends** tab on Xbox, PlayStation, Switch, phone and PC. No IP addresses to type.
 - Keeps the server alive 24/7: restarts it if it stops, keeps the PC awake, backs the world up every day.
-- Many worlds, many Xbox accounts, one window. Players, roles, allow-list, game rules, add-ons, backups and the server console, all with buttons.
+- Many worlds, many Xbox accounts, one window. Players, roles, allow-list, game rules, chat, backups and the server console, all with buttons.
+- Adds mods, texture packs and shaders from CurseForge or from a file, and lets you choose which one wins.
 - Checks your network (normal router or CGNAT) and tells you exactly what to fix when friends cannot join.
-- One small program, written in Rust with no third-party libraries. Made to run on weak PCs.
+- One program, written in Rust. The engine that runs the servers uses no third-party libraries, and the window is drawn with [Slint](https://slint.dev). Made to run on weak PCs.
 
 ## Download
 
@@ -41,6 +42,6 @@ Needs the Rust MSVC toolchain (`x86_64-pc-windows-msvc`). The programs are `targ
 
 ## License
 
-GPL-3.0. The Xbox friends-list part was written with reference to [MCXboxBroadcast](https://github.com/MCXboxBroadcast/Broadcaster) (GPL-3.0).
+GPL-3.0. The Xbox friends-list part was written with reference to [MCXboxBroadcast](https://github.com/MCXboxBroadcast/Broadcaster) (GPL-3.0). The window uses [Slint](https://slint.dev) under its GPL-3.0 license and the font Pixelify Sans under the [SIL Open Font License](assets/fonts/OFL.txt).
 
 Not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang Studios. The server program is downloaded from minecraft.net by the app and is never included here.

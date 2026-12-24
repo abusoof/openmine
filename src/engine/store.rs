@@ -6,6 +6,7 @@ use super::worlds::installed_versions;
 use super::*;
 use crate::win::http::WinHttp;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 const API: &str = "https://api.curseforge.com/v1";
 /// CurseForge's id for Minecraft Bedrock.
@@ -37,22 +38,42 @@ fn encode(text: &str) -> String {
     out
 }
 
-/// A server cannot use skins, so that section is not offered.
-fn usable_class(name: &str) -> bool {
-    !name.to_ascii_lowercase().contains("skin")
+/// CurseForge's numbers for the sections of the browser. 0 where it has no such section.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shelves {
+    mods: u64,
+    maps: u64,
+    textures: u64,
+    /// The category of texture packs that are shaders.
+    shaders: u64,
+    /// The category of add-ons that are texture packs all the same.
+    painted_mods: u64,
 }
 
-/// The order the page opens with: add-ons, then maps, then the rest as CurseForge lists them.
-fn class_rank(name: &str) -> u8 {
-    let name = name.to_ascii_lowercase().replace(['-', ' '], "");
-    if name.contains("addon") {
-        0
-    } else if name.contains("map") || name.contains("world") {
-        1
-    } else if name.contains("texture") || name.contains("resource") {
-        2
-    } else {
-        3
+/// Asked once: they never change while the engine runs.
+static SHELVES: OnceLock<Shelves> = OnceLock::new();
+
+impl Shelves {
+    fn of(found: &[Json]) -> Shelves {
+        let words = |c: &Json| text(c, "name").to_ascii_lowercase().replace(['-', ' '], "");
+        let class = |word: &str| found.iter().find(|c| c.get("isClass").and_then(Json::bool) == Some(true) && words(c).contains(word)).map_or(0, |c| number(c, "id"));
+        let (mods, textures) = (class("addon"), class("texture"));
+        let category = |class: u64, word: &str| found.iter().find(|c| class != 0 && number(c, "classId") == class && number(c, "id") != class && words(c).contains(word)).map_or(0, |c| number(c, "id"));
+        Shelves { mods, maps: class("map"), textures, shaders: category(textures, "shader"), painted_mods: category(mods, "texture") }
+    }
+
+    /// Whether the maker files the project as a shader. Many add that category to any pack, so
+    /// it counts as the main one, or together with a name that says so.
+    fn is_shader(&self, item: &Json) -> bool {
+        const WORDS: [&str; 6] = ["shader", "visual", "vibrant", "lighting", "bright", "night vision"];
+        let name = text(item, "name").to_lowercase();
+        let too = matches!(item.get("categories"), Some(Json::Arr(list)) if list.iter().any(|c| number(c, "id") == self.shaders));
+        self.shaders != 0 && (number(item, "primaryCategoryId") == self.shaders || (too && WORDS.iter().any(|w| name.contains(w))))
+    }
+
+    /// Whether the maker offers the project as a texture pack, wherever it is filed.
+    fn is_texture(&self, item: &Json) -> bool {
+        number(item, "classId") == self.textures || (self.painted_mods != 0 && number(item, "primaryCategoryId") == self.painted_mods)
     }
 }
 
@@ -62,8 +83,6 @@ fn sort_field(sort: &str) -> u8 {
         "downloads" => 6,
         "newest" => 11,
         "updated" => 3,
-        "rating" => 12,
-        "name" => 4,
         _ => 2,
     }
 }
@@ -143,29 +162,41 @@ impl Inner {
         Ok(Reply::done("The key works and is saved."))
     }
 
-    pub(super) fn store_search(&self, kind: &str, query: &str, page: u32, sort: &str, category: &str) -> Result<Reply> {
+    fn shelves(&self, key: &str) -> Result<Shelves> {
+        if let Some(known) = SHELVES.get() {
+            return Ok(*known);
+        }
+        let found = Shelves::of(&items(&self.store_get(key, &format!("/categories?gameId={GAME}"))?));
+        if found.mods == 0 || found.textures == 0 {
+            return Err(Error::Protocol("CurseForge has no sections for Bedrock".into()));
+        }
+        Ok(*SHELVES.get_or_init(|| found))
+    }
+
+    /// One page of one section: `mod`, `texture`, `shader` or `map`. What a download really is
+    /// shows only once it is here, so these are the makers' own words.
+    pub(super) fn store_search(&self, section: &str, query: &str, page: u32, sort: &str) -> Result<Reply> {
         let Some(key) = self.store_key() else {
             return Ok(Reply::done("No key yet.").with(obj(vec![("configured", Json::Bool(false))])));
         };
-        let classes = self.store_get(&key, &format!("/categories?gameId={GAME}&classesOnly=true"))?;
-        let mut classes: Vec<(u64, String)> = items(&classes).iter().map(|c| (number(c, "id"), text(c, "name"))).filter(|(id, name)| *id != 0 && usable_class(name)).collect();
-        classes.sort_by_key(|(_, name)| class_rank(name));
-        let class = classes.iter().find(|(id, _)| id.to_string() == kind).or(classes.first()).map(|(id, _)| *id).ok_or_else(|| Error::Protocol("CurseForge has no sections for Bedrock".into()))?;
-        let categories = self.store_get(&key, &format!("/categories?gameId={GAME}&classId={class}"))?;
-        let mut categories: Vec<(u64, String)> = items(&categories)
-            .iter()
-            .filter(|c| number(c, "parentCategoryId") == class && number(c, "id") != class)
-            .map(|c| (number(c, "id"), text(c, "name")))
-            .collect();
-        categories.sort_by_key(|c| c.1.to_ascii_lowercase());
-        let category = categories.iter().find(|(id, _)| id.to_string() == category).map(|(id, _)| *id);
+        let shelves = self.shelves(&key)?;
+        let (class, category) = match section {
+            "map" => (shelves.maps, 0),
+            "texture" => (shelves.textures, 0),
+            "shader" => (shelves.textures, shelves.shaders),
+            _ => (shelves.mods, 0),
+        };
         let index = page.min(400) * PAGE_SIZE;
-        let mut path = format!("/mods/search?gameId={GAME}&classId={class}&searchFilter={}&sortField={}&sortOrder={}&pageSize={PAGE_SIZE}&index={index}", encode(query.trim()), sort_field(sort), if sort == "name" { "asc" } else { "desc" });
-        if let Some(category) = category {
+        let mut path = format!("/mods/search?gameId={GAME}&classId={class}&searchFilter={}&sortField={}&sortOrder=desc&pageSize={PAGE_SIZE}&index={index}", encode(query.trim()), sort_field(sort));
+        if category != 0 {
             path.push_str(&format!("&categoryId={category}"));
         }
-        let found = self.store_get(&key, &path)?;
-        let found = items(&found);
+        let mut found = items(&self.store_get(&key, &path)?);
+        let more = found.len() == PAGE_SIZE as usize;
+        // Each project stands in one section.
+        if class == shelves.textures {
+            found.retain(|item| shelves.is_shader(item) == (section == "shader"));
+        }
         let home = &self.home;
         let icons: Vec<Option<String>> = std::thread::scope(|scope| {
             let jobs: Vec<_> = found.iter().map(|item| scope.spawn(move || icon(home, item))).collect();
@@ -180,22 +211,14 @@ impl Inner {
                     ("name", s(text(item, "name"))),
                     ("summary", s(text(item, "summary"))),
                     ("downloads", s(number(item, "downloadCount").to_string())),
-                    ("likes", s(number(item, "thumbsUpCount").to_string())),
                     ("author", s(item.get("authors").and_then(|a| a.at(0)).map(|a| text(a, "name")).unwrap_or_default())),
                     ("updated", s(text(item, "dateModified").chars().take(10).collect::<String>())),
                     ("icon", icon.map_or(Json::Null, s)),
+                    ("tag", s(if class == shelves.mods && shelves.is_texture(item) { "texture" } else { "" })),
                 ])
             })
             .collect();
-        let pairs = |list: &[(u64, String)]| Json::Arr(list.iter().map(|(id, name)| obj(vec![("id", s(id.to_string())), ("name", s(name.clone()))])).collect());
-        Ok(Reply::done("Results").with(obj(vec![
-            ("configured", Json::Bool(true)),
-            ("items", Json::Arr(rows)),
-            ("classes", pairs(&classes)),
-            ("class", s(class.to_string())),
-            ("categories", pairs(&categories)),
-            ("category", category.map_or(Json::Null, |c| s(c.to_string()))),
-        ])))
+        Ok(Reply::done("Results").with(obj(vec![("configured", Json::Bool(true)), ("items", Json::Arr(rows)), ("more", Json::Bool(more))])))
     }
 
     pub(super) fn store_install(&self, kind: &str, id: &str, world: &str) -> Result<Reply> {
@@ -232,7 +255,8 @@ impl Inner {
             WinHttp::new()?.download_file(&url.replace(' ', "%20"), &file, MAX_FILE, &allowed, &|_, _| {})?;
             if kind != "maps" {
                 let runner = self.runner(world)?;
-                return self.install_mod(world, &runner, super::mods::Source::File(&file), Some(&title));
+                let texture = self.shelves(&key)?.is_texture(&project);
+                return self.install_mod(world, &runner, super::mods::Source::File { path: &file, texture }, Some(&title));
             }
             let mut archive = crate::zip::Zip::open(&file)?;
             let has_level = archive.entries.iter().any(|e| e.name == "level.dat" || e.name == format!("{}level.dat", archive.common_folder()));

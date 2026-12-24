@@ -1,0 +1,161 @@
+// The Backups tab.
+
+import { Theme, Icons } from "theme.slint";
+import { App, Backups, BackupView } from "models.slint";
+import { Words, Small, H2, Copyable, Btn, Look, Switch, LineInput, NumberInput, Card, Row, Note, Empty } from "widgets.slint";
+
+component BackupRow inherits Row {
+    in property <BackupView> backup;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+
+        Words {
+            text: root.backup.words;
+            font-weight: 600;
+            overflow: elide;
+        }
+
+        Small {
+            text: root.backup.size;
+        }
+    }
+
+    Btn {
+        text: "Restore";
+        icon: Icons.restart;
+        clicked => {
+            Backups.restore(root.backup.name);
+        }
+    }
+}
+
+export component BackupsTab inherits VerticalLayout {
+    alignment: start;
+
+    HorizontalLayout {
+        spacing: 12px;
+        cross-axis-alignment: end;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            H2 {
+                text: "Backups";
+            }
+
+            HorizontalLayout {
+                Words {
+                    text: Backups.summary + " · ";
+                    color: Theme.muted;
+                }
+
+                Copyable {
+                    horizontal-stretch: 1;
+                    text: Backups.dir;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            Btn {
+                text: "Open folder";
+                icon: Icons.folder;
+                clicked => {
+                    App.open-folder(Backups.dir);
+                }
+            }
+
+            Btn {
+                text: "Back up now";
+                icon: Icons.download;
+                look: Look.primary;
+                key: "back up";
+                clicked => {
+                    Backups.now();
+                }
+            }
+        }
+    }
+
+    if Backups.warning != "": VerticalLayout {
+        padding-top: 10px;
+
+        Note {
+            text: Backups.warning;
+        }
+    }
+
+    VerticalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+
+        Card {
+            vertical-stretch: 0;
+
+            FlexboxLayout {
+                padding-left: 15px;
+                padding-right: 15px;
+                padding-top: 13px;
+                padding-bottom: 13px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+
+                Switch {
+                    checked: Backups.on;
+                    label: "Back up every day";
+                    toggled(on) => {
+                        Backups.on = on;
+                    }
+                }
+
+                Words {
+                    text: "Back up every day at";
+                }
+
+                LineInput {
+                    width: 116px;
+                    text <=> Backups.time;
+                    placeholder: "04:00";
+                }
+
+                Words {
+                    text: "and keep the newest";
+                }
+
+                NumberInput {
+                    width: 70px;
+                    text <=> Backups.keep;
+                    low: 1;
+                    high: 999;
+                }
+
+                Btn {
+                    text: "Save";
+                    key: "save backups";
+                    clicked => {
+                        Backups.save();
+                    }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+
+        for backup in Backups.list: BackupRow {
+            backup: backup;
+        }
+    }
+
+    if Backups.list.length == 0: Empty {
+        icon: Icons.folder;
+        text: "No backups of this world yet.";
+    }
+}

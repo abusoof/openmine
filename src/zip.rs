@@ -10,6 +10,8 @@ use std::path::{Component, Path, PathBuf};
 /// The most entries and bytes one archive may unpack to.
 pub const MAX_ENTRIES: usize = 100_000;
 pub const MAX_TOTAL: u64 = 4 * 1024 * 1024 * 1024;
+/// The most entries this writes into one zip, which counts them in 16 bits.
+const MAX_WRITTEN: usize = 0xFFFE;
 
 fn bad(what: &str) -> Error {
     Error::Invalid(format!("The zip file is damaged or not supported: {what}."))
@@ -193,14 +195,35 @@ fn safe_path(name: &str) -> Result<PathBuf> {
 
 /// Writes a zip of stored (uncompressed) entries: `(name in the zip, file on disk)`.
 pub fn write(to: &Path, files: &[(String, PathBuf)]) -> Result<()> {
+    write_with(to, files, |path| read_whole(path))
+}
+
+/// How long [`write`] makes a zip of files with these names and sizes.
+pub fn written_size<'a>(files: impl IntoIterator<Item = (&'a str, u64)>) -> u64 {
+    // Two heads with the name in each, and the end record.
+    files.into_iter().map(|(name, size)| 30 + 46 + 2 * name.len() as u64 + size).sum::<u64>() + 22
+}
+
+/// The bytes of a file that goes into a zip.
+pub fn read_whole(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|e| Error::Invalid(format!("{} cannot be read: {e}", path.display())))
+}
+
+/// Like [`write`], with the bytes of each entry from `read`. The zip is safe on the disk when
+/// this returns.
+pub fn write_with<T>(to: &Path, files: &[(String, T)], mut read: impl FnMut(&T) -> Result<Vec<u8>>) -> Result<()> {
     let fail = |e: std::io::Error| Error::Invalid(format!("{} cannot be written: {e}", to.display()));
+    let too_big = || Error::Invalid("The world is too big for a .mcworld file (over 4 GB).".into());
+    if files.len() > MAX_WRITTEN {
+        return Err(Error::Invalid(format!("{} cannot be written: it would hold too many files.", to.display())));
+    }
     let mut out = std::io::BufWriter::new(File::create(to).map_err(fail)?);
     let mut central = Vec::new();
     let mut at: u64 = 0;
-    for (name, path) in files {
-        let data = std::fs::read(path).map_err(|e| Error::Invalid(format!("{} cannot be read: {e}", path.display())))?;
+    for (name, from) in files {
+        let data = read(from)?;
         if data.len() as u64 >= 0xFFFF_FFFF || at >= 0xFFFF_FFFF {
-            return Err(Error::Invalid("The world is too big for a .mcworld file (over 4 GB).".into()));
+            return Err(too_big());
         }
         let crc = crc32(&data);
         let name_bytes = name.as_bytes();
@@ -225,6 +248,9 @@ pub fn write(to: &Path, files: &[(String, PathBuf)]) -> Result<()> {
         central.extend_from_slice(name_bytes);
         at += head.len() as u64 + data.len() as u64;
     }
+    if at >= 0xFFFF_FFFF {
+        return Err(too_big());
+    }
     let mut end = Vec::new();
     end.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
     end.extend_from_slice(&[0; 4]);
@@ -233,7 +259,7 @@ pub fn write(to: &Path, files: &[(String, PathBuf)]) -> Result<()> {
     end.extend_from_slice(&(central.len() as u32).to_le_bytes());
     end.extend_from_slice(&(at as u32).to_le_bytes());
     end.extend_from_slice(&0u16.to_le_bytes());
-    out.write_all(&central).and_then(|_| out.write_all(&end)).and_then(|_| out.flush()).map_err(fail)
+    out.write_all(&central).and_then(|_| out.write_all(&end)).and_then(|_| out.flush()).and_then(|_| out.get_ref().sync_all()).map_err(fail)
 }
 
 /// Every file under `dir`, named by its path from `dir` with `/`, for `write`.

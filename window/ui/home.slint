@@ -1,0 +1,347 @@
+// The Worlds page, and what shows while the engine does not run.
+
+import { Theme, Icons } from "theme.slint";
+import { App, Home, WorldView } from "models.slint";
+import { Words, Small, Para, H1, H2, Icon, Spinner, Picture, WorldPicture, Btn, Look, Note, Card, Gap, StateLine, FriendsMark, DoneMark, Scroller } from "widgets.slint";
+
+// One page: what stands in it scrolls, in the middle of the window.
+export component Page inherits Scroller {
+    property <int> visit: App.visit;
+
+    changed visit => {
+        root.to-start();
+    }
+
+    VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        width: min(parent.width, 1040px);
+        padding: 28px;
+        padding-bottom: 90px;
+        alignment: start;
+
+        @children
+    }
+}
+
+export component DownPage inherits Rectangle {
+    VerticalLayout {
+        padding: 40px;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+
+            Card {
+                width: 440px;
+
+                VerticalLayout {
+                    padding: 31px;
+                    spacing: 12px;
+                    cross-axis-alignment: center;
+
+                    if App.starting: Spinner {
+                        side: 26px;
+                        thick: 3px;
+                        ink: Theme.green;
+                    }
+
+                    H2 {
+                        text: App.starting ? "Starting the engine…" : "The engine is not running";
+                    }
+
+                    Para {
+                        width: 378px;
+                        horizontal-alignment: center;
+                        text: App.starting ? "The engine runs your worlds, even when this window is closed." : "It runs your worlds and their Xbox bots. Until it runs, your worlds are offline.";
+                    }
+
+                    if !App.starting: Btn {
+                        text: "Start the engine";
+                        icon: Icons.play;
+                        look: Look.primary;
+                        clicked => {
+                            App.start-engine();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PowerButton inherits Btn {
+    in property <WorldView> world;
+    property <string> power: root.world.power;
+
+    text: root.power == "stop" ? "Stop" : root.power == "starting" ? "Starting" : root.power == "stopping" ? "Stopping" : root.power == "end" ? "End it" : "Start";
+    icon: root.power == "start" ? Icons.play : Icons.stop;
+    look: root.power == "start" ? Look.primary : Look.plain;
+    working: root.power == "starting" || root.power == "stopping";
+    key: "power " + root.world.id;
+    clicked => {
+        Home.power(root.world.id, root.power);
+    }
+}
+
+export component StandbyNote inherits Note {
+    text: "This PC uses Modern Standby: on battery with the screen off, Windows can freeze the server. Keep it plugged in.";
+}
+
+component WorldCard inherits Rectangle {
+    in property <WorldView> world;
+
+    vertical-stretch: 0;
+    background: touch.has-hover ? #21262b : Theme.card;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.line-2 : Theme.line;
+    border-radius: 10px;
+
+    animate background, border-color {
+        duration: 150ms;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            App.open-world(root.world.id);
+        }
+
+        HorizontalLayout {
+            padding-left: 17px;
+            padding-right: 17px;
+            padding-top: 15px;
+            padding-bottom: 15px;
+            spacing: 16px;
+            cross-axis-alignment: center;
+
+            WorldPicture {
+                side: 64px;
+                source: root.world.picture;
+                has: root.world.has-picture;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+
+                Words {
+                    text: root.world.name;
+                    font-size: 16px;
+                    font-weight: 650;
+                    overflow: elide;
+                }
+
+                StateLine {
+                    world: root.world;
+                }
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+
+                    Small {
+                        text: root.world.line + " ·";
+                        overflow: elide;
+                    }
+
+                    FriendsMark {
+                        world: root.world;
+                    }
+                }
+
+                if root.world.tps != "": Small {
+                    text: root.world.tps;
+                    color: root.world.tps-ink == "green" ? Theme.green : root.world.tps-ink == "amber" ? Theme.amber : root.world.tps-ink == "red" ? Theme.red : Theme.muted;
+                    font-weight: 600;
+                }
+            }
+
+            PowerButton {
+                world: root.world;
+            }
+        }
+    }
+}
+
+component Step inherits Rectangle {
+    in property <int> number;
+    in property <bool> done;
+    in property <string> heading;
+    in property <string> note;
+
+    vertical-stretch: 0;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 10px;
+
+    HorizontalLayout {
+        padding-left: 15px;
+        padding-right: 15px;
+        padding-top: 13px;
+        padding-bottom: 13px;
+        spacing: 14px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 28px;
+            height: 28px;
+            border-radius: 14px;
+            background: root.done ? Theme.green : Theme.card-2;
+
+            if root.done: Icon {
+                side: 16px;
+                source: Icons.check;
+                ink: Theme.green-ink;
+            }
+
+            if !root.done: Words {
+                text: root.number;
+                font-weight: 700;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            Words {
+                text: root.heading;
+                font-weight: 700;
+            }
+
+            Small {
+                text: root.note;
+            }
+        }
+
+        @children
+    }
+}
+
+component Welcome inherits Card {
+    property <bool> has-server: Home.version != "";
+    property <bool> has-account: Home.account != "";
+
+    vertical-stretch: 0;
+
+    VerticalLayout {
+        padding: 25px;
+
+        H2 {
+            text: "Welcome";
+        }
+
+        Gap {
+            size: 6px;
+        }
+
+        Para {
+            text: "Three steps, and friends join your world from their Xbox friends list.";
+        }
+
+        Gap {
+            size: 18px;
+        }
+
+        VerticalLayout {
+            spacing: 10px;
+
+            Step {
+                number: 1;
+                done: root.has-server;
+                heading: "Get the Minecraft server";
+                note: "The free Bedrock server from minecraft.net.";
+
+                if root.has-server: DoneMark {
+                    text: Home.version;
+                }
+
+                if !root.has-server: Btn {
+                    text: "Download";
+                    icon: Icons.download;
+                    look: Look.primary;
+                    key: "get server";
+                    clicked => {
+                        Home.get-server();
+                    }
+                }
+            }
+
+            Step {
+                number: 2;
+                heading: "Add a world";
+                note: "A new world, a world file, or a map from the internet.";
+
+                Btn {
+                    text: "Add world";
+                    icon: Icons.plus;
+                    look: root.has-server ? Look.primary : Look.plain;
+                    enabled: root.has-server;
+                    clicked => {
+                        Home.add-world();
+                    }
+                }
+            }
+
+            Step {
+                number: 3;
+                done: root.has-account;
+                heading: "Show it to friends";
+                note: "Sign in a second Xbox account. Its friends see your world in their list.";
+
+                if root.has-account: DoneMark {
+                    text: Home.account;
+                }
+
+                if !root.has-account: Btn {
+                    text: "Add account";
+                    icon: Icons.plus;
+                    key: "add account";
+                    clicked => {
+                        Home.add-account();
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HomePage inherits Page {
+    HorizontalLayout {
+        padding-bottom: 18px;
+        spacing: 16px;
+        cross-axis-alignment: center;
+
+        H1 {
+            horizontal-stretch: 1;
+            text: "Worlds";
+        }
+
+        if Home.worlds.length > 0: Btn {
+            text: "Add world";
+            icon: Icons.plus;
+            look: Look.primary;
+            clicked => {
+                Home.add-world();
+            }
+        }
+    }
+
+    if App.standby: VerticalLayout {
+        padding-bottom: 10px;
+
+        StandbyNote { }
+    }
+
+    if Home.worlds.length == 0: Welcome { }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        for world in Home.worlds: WorldCard {
+            world: world;
+        }
+    }
+}

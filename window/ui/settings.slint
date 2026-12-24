@@ -1,0 +1,378 @@
+// The Settings page of the app.
+
+import { Theme, Icons } from "theme.slint";
+import { App, Home, Settings, AccountView } from "models.slint";
+import { Words, Small, Para, H1, Avatar, Dot, Btn, IconBtn, Look, Link, Switch, LineInput, Row, Note, Field, FieldList, Group, Buttons, SaveBar } from "widgets.slint";
+import { Page, StandbyNote } from "home.slint";
+
+component AccountRow inherits Row {
+    in property <AccountView> account;
+
+    Avatar {
+        letter: root.account.letter;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+
+        Words {
+            text: root.account.gamertag;
+            font-weight: 600;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            spacing: 7px;
+            alignment: start;
+            cross-axis-alignment: center;
+
+            Dot {
+                kind: root.account.dot;
+            }
+
+            Small {
+                text: root.account.word;
+            }
+        }
+    }
+
+    if root.account.needs-login: Btn {
+        text: "Sign in again";
+        look: Look.primary;
+        key: "add account";
+        clicked => {
+            Home.add-account();
+        }
+    }
+
+    Btn {
+        text: "Bot settings";
+        clicked => {
+            Settings.bot-settings(root.account.id);
+        }
+    }
+
+    IconBtn {
+        icon: Icons.trash;
+        danger: true;
+        tip: "Remove";
+        clicked => {
+            Settings.remove-account(root.account.id);
+        }
+    }
+}
+
+component First inherits VerticalLayout {
+    in property <string> text;
+
+    padding-top: 12px;
+    padding-bottom: 6px;
+
+    Para {
+        text: root.text;
+    }
+}
+
+export component SettingsPage inherits Page {
+    HorizontalLayout {
+        padding-bottom: 18px;
+
+        H1 {
+            text: "Settings";
+        }
+    }
+
+    Group {
+        heading: "Xbox accounts";
+
+        First {
+            text: "The bot signs in with a second Xbox account, not the one you play with. Friends of that account see your world in their friends list and join from there.";
+        }
+
+        if Settings.accounts.length > 0: VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 12px;
+            spacing: 8px;
+
+            for account in Settings.accounts: AccountRow {
+                account: account;
+            }
+        }
+
+        Buttons {
+            padding-bottom: 14px;
+
+            Btn {
+                text: "Add account";
+                icon: Icons.plus;
+                look: Look.primary;
+                key: "add account";
+                clicked => {
+                    Home.add-account();
+                }
+            }
+        }
+    }
+
+    Group {
+        heading: "Minecraft server";
+
+        First {
+            text: Settings.versions;
+        }
+
+        Buttons {
+            padding-bottom: 14px;
+
+            Btn {
+                text: "Get the newest server";
+                icon: Icons.download;
+                key: "get server";
+                clicked => {
+                    Home.get-server();
+                }
+            }
+
+            Link {
+                text: "Minecraft EULA";
+                clicked => {
+                    App.open-url("https://www.minecraft.net/en-us/eula");
+                }
+            }
+        }
+    }
+
+    setup := VerticalLayout {
+        padding-bottom: Settings.setup-dirty ? 26px : 0px;
+
+        Group {
+            heading: "New worlds start with";
+            padding-bottom: Settings.setup-dirty ? 0px : 26px;
+
+            if Settings.setup-error != "": VerticalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+
+                Note {
+                    kind: "error";
+                    text: Settings.setup-error;
+                }
+            }
+
+            if Settings.setup-error == "": FieldList {
+                fields: Settings.setup;
+                edited(key, value) => {
+                    Settings.setup-edited(key, value);
+                }
+            }
+        }
+
+        if Settings.setup-dirty: SaveBar {
+            text: "You changed what new worlds start with.";
+            key: "save setup";
+            ceiling: setup.absolute-position.y;
+            save => {
+                Settings.setup-save();
+            }
+            discard => {
+                Settings.setup-discard();
+            }
+        }
+    }
+
+    Group {
+        heading: "CurseForge";
+
+        First {
+            text: "Finding mods and maps needs a free CurseForge API key. Make one at console.curseforge.com, then paste it here. It stays encrypted on this PC.";
+        }
+
+        Buttons {
+            padding-bottom: 14px;
+
+            LineInput {
+                width: 320px;
+                text <=> Settings.key;
+                placeholder: "Paste a new key";
+                kind: InputType.password;
+                accepted => {
+                    Settings.save-key();
+                }
+            }
+
+            Btn {
+                text: "Save key";
+                look: Look.primary;
+                key: "save key";
+                clicked => {
+                    Settings.save-key();
+                }
+            }
+
+            Btn {
+                text: "Remove key";
+                clicked => {
+                    Settings.remove-key();
+                }
+            }
+
+            Link {
+                text: "console.curseforge.com";
+                clicked => {
+                    App.open-url("https://console.curseforge.com/");
+                }
+            }
+        }
+    }
+
+    Group {
+        heading: "This PC";
+
+        Field {
+            label: "Start with Windows";
+            note: "Your worlds come back by themselves after the PC restarts.";
+
+            Switch {
+                checked: Settings.autostart;
+                key: "autostart";
+                label: "Start with Windows";
+                toggled(on) => {
+                    Settings.set-autostart(on);
+                }
+            }
+        }
+
+        Field {
+            label: "Run more than one world at once";
+            note: "Each running world needs its own memory. A weak PC runs one.";
+
+            Switch {
+                checked: Settings.several;
+                key: "several";
+                label: "Run more than one world at once";
+                toggled(on) => {
+                    Settings.set-several(on);
+                }
+            }
+        }
+
+        Field {
+            label: "Backups go to";
+            note: Settings.backup-folder == "" ? "The app's own folder" : Settings.backup-folder;
+            copy-note: true;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                if Settings.backup-folder != "": Btn {
+                    text: "Use the app's folder";
+                    key: "usual backup folder";
+                    clicked => {
+                        Settings.usual-backup-folder();
+                    }
+                }
+
+                Btn {
+                    text: "Change…";
+                    icon: Icons.folder;
+                    key: "backup folder";
+                    clicked => {
+                        Settings.pick-backup-folder();
+                    }
+                }
+            }
+        }
+
+        Field {
+            label: "Network";
+            note: Settings.network == "" ? "Finds out if friends can reach this PC directly, or need a tunnel." : Settings.network;
+
+            Btn {
+                text: "Check my network";
+                icon: Icons.globe;
+                key: "network";
+                clicked => {
+                    Settings.check-network();
+                }
+            }
+        }
+
+        if Settings.home != "": Field {
+            label: "App folder";
+            note: Settings.home;
+            copy-note: true;
+            last: !App.standby;
+
+            Btn {
+                text: "Open";
+                icon: Icons.folder;
+                clicked => {
+                    App.open-folder(Settings.home);
+                }
+            }
+        }
+
+        if App.standby: VerticalLayout {
+            padding-top: 10px;
+            padding-bottom: 10px;
+
+            StandbyNote { }
+        }
+    }
+
+    Group {
+        heading: "Updates";
+
+        First {
+            text: "This is One Click 24 " + Settings.version + ". It is free software under the GPL-3.0 license.";
+        }
+
+        if Settings.update-text != "": VerticalLayout {
+            padding-bottom: 6px;
+
+            Para {
+                text: Settings.update-text;
+                color: Theme.text;
+            }
+        }
+
+        Buttons {
+            padding-bottom: 14px;
+
+            if Settings.update-ready: Btn {
+                text: "Restart to update";
+                icon: Icons.restart;
+                look: Look.primary;
+                key: "update";
+                clicked => {
+                    Settings.apply-update();
+                }
+            }
+
+            if !Settings.update-ready && Settings.update != "": Btn {
+                text: "Download " + Settings.update;
+                icon: Icons.download;
+                look: Look.primary;
+                key: "update";
+                clicked => {
+                    Settings.download-update();
+                }
+            }
+
+            if !Settings.update-ready && Settings.update == "": Btn {
+                text: "Check for updates";
+                key: "update";
+                clicked => {
+                    Settings.check-update();
+                }
+            }
+
+            Link {
+                text: "Source code";
+                clicked => {
+                    App.open-url("https://github.com/abusoof/openmine");
+                }
+            }
+        }
+    }
+}
